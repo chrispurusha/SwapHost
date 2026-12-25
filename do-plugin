@@ -1,0 +1,27 @@
+#!/bin/zsh
+# SwapHost's own settings for SynthLib's tools/doPlugin.zsh, which builds the plug-ins and says how it is run.
+
+HERE="${${(%):-%x}:A:h}"
+PREFIX=SH
+PLUGIN_NAME="SwapHost"
+DESCRIPTION="one plug-in, a program change for each of its sounds"
+AU_TYPE="aumu"
+AU_SUBTYPE="SwHi"
+MORE_AUDIO_UNITS=("aumf|SwHe|Chris Purusha: SwapHost FX|SwapHost FX - one effect, a program change for each of its sounds")
+
+SOURCES=(
+    "$HERE/plugin/shPlugin.c"
+    "$HERE/plugin/shPanel.m"
+    "$HERE/src/shEngine.m"
+    "$HERE/src/shHost.mm"
+    "$HERE/src/shLog.c"
+    "$HERE/src/shSwitch.c"
+    "$HERE/src/shTable.c"
+)
+
+source_flags() {    # the host is C++ on the VST3 SDK's headers, whose own warnings are not this project's
+    [[ $1 == *.mm ]] && print -- -std=gnu++17 -fobjc-arc -isystem "${VST3_SDK:-$HOME/Documents/vst3sdk}"
+    return 0
+}
+
+source "${SYNTHLIB_DIR:-$HERE/../SynthLib}/tools/doPlugin.zsh"

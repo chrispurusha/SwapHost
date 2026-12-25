@@ -1,0 +1,16 @@
+#!/bin/zsh
+# The switch and the table, without a plug-in: seconds. With "host <plug-in.vst3> <out folder> <state files...>", the built VST3
+# as a host runs it, with that plug-in inside (./do-plugin --no-install vst3 first).
+set -e
+cd ${0:a:h}/..
+mkdir -p build
+if [[ $1 != host ]]; then
+    clang -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Isrc tools/shTest.c src/shSwitch.c src/shTable.c -o build/shTest
+    exec build/shTest
+fi
+shift
+SDK="${VST3_SDK:-$HOME/Documents/vst3sdk}"
+clang -std=gnu11 -O2 -Isrc -c src/shTable.c -o build/shTable.o
+clang++ -std=gnu++17 -fobjc-arc -O2 -g -Wall -Isrc -isystem "$SDK" tools/shHostTest.mm "$SDK/public.sdk/source/vst/vstinitiids.cpp" \
+    "$SDK/pluginterfaces/base/coreiids.cpp" build/shTable.o -framework Cocoa -o build/shHostTest
+exec build/shHostTest build/SwapHost.vst3 "$@"

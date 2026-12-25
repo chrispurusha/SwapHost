@@ -1,6 +1,6 @@
 # SwapHost
 
-Working name. Started 2026-12-25. A VST3 and Audio Unit that hosts one other plug-in, keeps a table of that plug-in's states,
+Started 2026-12-25. A VST3 and Audio Unit that hosts one other plug-in, keeps a table of that plug-in's states,
 and puts one of them in when a program change arrives - so a set needs one copy of a large instrument where it had one per
 sound.
 
@@ -86,9 +86,3 @@ against 67. Cold jumps between scenes: everything was in after 0.75 to 2.3 s, qu
 6. Windows: the host is plain VST3 apart from its window and bundle loading.
 7. Kontakt's own memory settings: how much of each sample it preloads. Measure memory, change time and dropouts at several sizes, and say which
    suits one Kontakt that switches; less preloaded may also make each change quicker.
-
-## 7. Before a release
-
-- `installer.txt` in the top folder (`plugin|SwapHost|Instruments and effects|...`) and a `do-release`, so ChrisPurushaInstaller lists it; the installer's link near
-  the top of the README and in the release notes.
-- The name is a working one.

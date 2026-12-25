@@ -516,9 +516,10 @@ static void action_start(int index) {
                "Choose Plug-in picks the VST3 to host, and Open Window shows it. Set a sound in it, then click an empty program to "
                "store it there. Do the same for each sound.\n\n"
                "A program change from the host, or a click here, puts that sound in. In Ableton Live, set the clip's Pgm to the "
-               "number shown here.\n\n"
+               "number shown here. It works whether or not the plug-in follows program changes itself.\n\n"
                "The small window at the right of a program opens the plug-in on it: what you change there is kept in that program when you "
-               "close it.\n\nRight-click a program to store over it, name it or clear it. Everything is saved in the host's project.");
+               "close it.\n\nRight-click a program to store over it, name it or clear it. Everything is saved in the host's project.\n\n"
+               "One copy plays one sound at a time: sounds heard together need a copy each. SwapHost FX does the same for an effect.");
 }
 
 static void action_switching(int index) {
@@ -542,6 +543,16 @@ static void action_log(int index) {
                "and any block that came late. Scroll for the older lines.");
 }
 
+static void action_warnings(int index) {
+    (void)index;
+    show_alert("Times and Warnings",
+               "The time beside a program is how long its last change took, until it sounded again.\n\n"
+               "Orange words under the plug-in's name are a warning: it is known not to work here, it would not take a sound, it needs a longer "
+               "Settle, or it is not installed. A missing plug-in's programs are kept.\n\n"
+               "\"May be leaking\" means that the memory of the whole host kept growing over many changes. Often that is the plug-in, but something "
+               "else in the project can cause it. Quitting the host and opening it again gives the memory back.");
+}
+
 static void action_about(int index) {
     (void)index;
     SYNTHLIB_APP_INIT();
@@ -549,13 +560,14 @@ static void action_about(int index) {
 }
 
 static void open_help_menu(tCoord anchor) {
-    static tMenuItem items[5];
+    static tMenuItem items[6];
 
     items[0] = (tMenuItem){"Getting Started...", ITEM, action_start, 0, NULL, 0, 0.0, NULL};
     items[1] = (tMenuItem){"Switching...", ITEM, action_switching, 0, NULL, 0, 0.0, NULL};
     items[2] = (tMenuItem){"The Log...", ITEM, action_log, 0, NULL, 0, 0.0, NULL};
-    items[3] = (tMenuItem){"About SwapHost...", ITEM, action_about, 0, NULL, 0, 0.0, NULL};
-    items[4] = END_OF_MENU;
+    items[3] = (tMenuItem){"Times and Warnings...", ITEM, action_warnings, 0, NULL, 0, 0.0, NULL};
+    items[4] = (tMenuItem){"About SwapHost...", ITEM, action_about, 0, NULL, 0, 0.0, NULL};
+    items[5] = END_OF_MENU;
     open_context_menu(anchor, items, 0, 0.0);
 }
 

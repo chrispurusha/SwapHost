@@ -1,0 +1,86 @@
+#!/bin/zsh
+#
+# do-release - builds SwapHost for a Mac release, universal: the VST3 and the Audio Unit, into SwapHost-<version>.dmg.
+#
+#   ./do-release beta|patch|minor|major|final   the next version, from the newest tag
+#   ./do-release 0.9.0-rc1                      a version as given; none reuses the newest tag
+#   ./do-release beta ~/tmp                     into a different directory (default: the Desktop)
+#
+# Never creates or pushes the tag. Needs the VST3 SDK. The version, the builds, the checks and the packing are
+# ../SynthLib/tools/release.zsh.
+
+set -e
+cd ${0:a:h}
+source ../SynthLib/tools/release.zsh
+
+release_begin SwapHost "$@"
+release_mac_plugins .
+release_plugin_licences
+cp LICENSE "$RELEASE_DIR/LICENSE.txt"
+
+release_read_me <<EOF
+$PRODUCT $VERSION_CLEAN
+====================
+
+SwapHost holds one other plug-in and changes its whole sound with a MIDI program
+change, even if that plug-in does not support program changes itself. A set then
+needs one copy of a large instrument, not one for each sound. It needs macOS 12
+or later, Apple Silicon or Intel, and a DAW that loads VST3s or Audio Units.
+
+  SwapHost.vst3       the VST3        - Ableton Live, Bitwig, Cubase, Reaper...
+  SwapHost.component  the Audio Unit  - Logic, MainStage...
+
+Either will do; you need not install both. Each holds two plug-ins: SwapHost, for
+an instrument, and SwapHost FX, for an effect. Both formats host VST3s only.
+
+STEP 1 - INSTALL
+
+ChrisPurushaInstaller does steps 1 and 2 for you, and updates it later:
+https://github.com/chrispurusha/ChrisPurushaInstaller/releases
+
+By hand: in Finder choose Go > Go to Folder, enter the folder below, and drag the
+plug-in from this window into it.
+
+    SwapHost.vst3        /Library/Audio/Plug-Ins/VST3
+    SwapHost.component   /Library/Audio/Plug-Ins/Components
+
+STEP 2 - UNLOCK
+
+The plug-in is not notarized by Apple, so macOS blocks it and your DAW may simply
+not list it. Open Terminal and run the line for each one you installed:
+
+    xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/VST3/SwapHost.vst3
+    xattr -dr com.apple.quarantine /Library/Audio/Plug-Ins/Components/SwapHost.component
+
+They print nothing if they worked. Do it again after each update. Then rescan
+plug-ins in your DAW, or restart it. Both are by Chris Purusha.
+
+USING IT
+
+1. Put SwapHost on a MIDI track. Press Choose Plug-in, then Open Window.
+2. Set a sound in the plug-in and click an empty program to store it there. Do the
+   same for each sound.
+3. Send a program change with the number shown. In Ableton Live that is Pgm in a
+   clip's settings.
+
+One copy plays one sound at a time: sounds heard together need a copy each. If the
+first notes after a change sound thin, raise Settle.
+
+Try it on a copy of a project before you rely on it. Help, at the top of its
+window, says more.
+
+A script that converts an Ableton Live set is at
+https://github.com/chrispurusha/SwapHost
+
+LICENCE
+
+SwapHost is free software under the GNU General Public License v3: LICENSE.txt.
+No other plug-in comes with it: what you host needs its own licence.
+Portions of this software are copyright (C) The FreeType Project
+(www.freetype.org). All rights reserved. See Licences.
+
+VST is a trademark of Steinberg Media Technologies GmbH. Other names are
+trademarks of their owners, who have nothing to do with this project.
+EOF
+release_pack
+release_tag_hint

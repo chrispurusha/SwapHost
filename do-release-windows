@@ -64,7 +64,7 @@ and rescan plug-ins in your DAW, or restart it. It is by Chris Purusha.
 
 USING IT
 
-1. Put SwapHost on a MIDI track. Press Choose Plug-in, then Open Window.
+1. Put SwapHost on a MIDI track. Press Choose Plug-in, then Show Plug-in.
 2. Set a sound in the plug-in and click an empty program to store it there. Do the
    same for each sound.
 3. Send a program change with the number shown. In Ableton Live that is Pgm in a

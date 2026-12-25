@@ -50,6 +50,16 @@ double sh_megabytes(void) {
     return (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) ? (double)info.phys_footprint / 1048576.0 : 0.0;
 }
 
+void sh_app_name(char * out, size_t len) {
+    @autoreleasepool {
+        NSBundle * app     = [NSBundle mainBundle];
+        NSString * name    = [app objectForInfoDictionaryKey:@"CFBundleName"] ? : [[NSProcessInfo processInfo] processName];
+        NSString * version = [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ? : @"";
+
+        snprintf(out, len, "%s %s", name.UTF8String, [version componentsSeparatedByString:@" "].firstObject.UTF8String);
+    }
+}
+
 bool sh_on_main_thread(void) {
     return pthread_main_np() != 0;
 }

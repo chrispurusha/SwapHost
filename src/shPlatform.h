@@ -35,6 +35,7 @@ typedef struct tShTicker tShTicker;
 double sh_now(void);                                                             // seconds, always forward
 void sh_sleep(double seconds);
 double sh_megabytes(void);                                                       // the whole host's memory
+void sh_app_name(char * out, size_t len);                                        // the host's, with its version where it has one
 bool sh_on_main_thread(void);
 void sh_later(void ( *work )(void * user, int number), void * user, int number); // on the main thread, once this press or call has ended
 tShTicker * sh_ticker_start(void ( *tick )(void * user), void * user);           // every 5 ms, on the main thread

@@ -27,6 +27,7 @@
 
 #include "shHost.h"
 #include "shLog.h"
+#include "shMonitor.h"
 #include "shSwitch.h"
 #include "shTable.h"
 
@@ -58,6 +59,12 @@ typedef struct {
     void * user;
 } tShTell;
 
+typedef struct {
+    double   rate;
+    uint32_t maxBlock;
+    bool     offline, running;    // running: it has asked for a block just now
+} tShHostNow;
+
 tShEngine * sh_engine_create(bool effect, const tShTell * tell);
 void sh_engine_destroy(tShEngine * e);
 
@@ -88,6 +95,8 @@ void sh_engine_warning(tShEngine * e, double settleSeconds, char * out, size_t l
 bool sh_engine_window_open(tShEngine * e);
 
 tShLog * sh_engine_log(tShEngine * e);
+tShMonitor * sh_engine_monitor(tShEngine * e);
+tShHostNow sh_engine_host_now(tShEngine * e);
 
 // The saved state. notes §4
 uint8_t * sh_engine_save(tShEngine * e, size_t * len);       // the caller frees

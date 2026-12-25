@@ -23,15 +23,16 @@ Use the installer above, or download from [Releases](https://github.com/chrispur
 
 ## Use
 
-1. Put SwapHost on a MIDI track, press **Choose Plug-in**, then **Open Window**.
+1. Put SwapHost on a MIDI track, press **Choose Plug-in**, then **Show Plug-in**.
 2. Set a sound in the plug-in and click an empty program to store it there. Do the same for each sound.
 3. Send a program change with the number shown. In Ableton Live that is **Pgm** in a clip's settings.
 
-- **Choose Plug-in** picks what to host, **Open Window** shows it. Click an empty program to store the sound as it stands.
+- **Choose Plug-in** picks what to host, **Show Plug-in** opens its own window. Click an empty program to store the sound as it stands.
 - A program change, or a click, puts a program in. Notes still held are played again in the new sound.
-- The small window beside a program opens the hosted plug-in on that program, to edit it.
+- The small window beside a program goes to that program and shows the plug-in there, to edit it.
 - Fades in ms or in note lengths at the host's tempo; held notes back at once, on the next beat or on the next bar.
 - Settle, an optional unheard warm-up note, and a log of what it did and when.
+- A Monitor page: the CPU it uses, late blocks and the program they came in, how long changes wait, and what the host is doing, down to the last program change it sent.
 - The programs are saved in the host's project.
 - A list of plug-ins known not to work, to need a longer Settle or to leak memory, with a warning in the window, and one for any that refuses a sound.
 - A plug-in that has moved is found by its name. If it is missing, the programs are kept, and an effect lets the sound by.

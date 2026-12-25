@@ -5,7 +5,7 @@ set -e
 cd ${0:a:h}/..
 mkdir -p build
 if [[ $1 != host ]]; then
-    clang -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Isrc tools/shTest.c src/shGrow.c src/shKnown.c src/shSwitch.c src/shTable.c -o build/shTest
+    clang -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Isrc tools/shTest.c src/shGrow.c src/shKnown.c src/shMonitor.c src/shSwitch.c src/shTable.c -o build/shTest
     exec build/shTest
 fi
 shift

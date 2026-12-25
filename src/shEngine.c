@@ -33,6 +33,7 @@
 
 #define IDLE_SECONDS       (0.25)   // no block for this long: the host is not running us
 #define OFFLINE_SECONDS    (20.0)   // the longest a render waits for a switch
+#define HELD_SECONDS       (0.25)   // no tick for this long in a render: the host is waiting for us on its main thread. notes §9
 #define LONG_SECONDS       (0.03)   // a state slower than this lets the others ask first. notes §6
 #define ROOM_SECONDS       (0.02)   // ... for this long
 
@@ -45,6 +46,7 @@ struct tShEngine {
     uint32_t        maxBlock;
     bool            offline;
     _Atomic bool    pause;
+    bool            held;           // a render's switch went back to the host unfinished. notes §9
 
     pthread_mutex_t tableLock;
     tShTable        table;
@@ -72,11 +74,13 @@ struct tShEngine {
     double          cost[SH_PROGRAMS];  // seconds each took last time, 0 not known
     tShEngine *     nextWaiting;
     tShLog          log;
+    tShMonitor      monitor;
 };
 
-static tShEngine * gWaiting = NULL;    // every instance with a program to put in: main thread
+static _Atomic double gTicked;         // when the main thread last came round to us
+static tShEngine *    gWaiting = NULL; // every instance with a program to put in: main thread
 
-static _Atomic int gInside  = 0;       // calls into a hosted plug-in under way: it may run the messages, and so our tick, from inside. notes §8
+static _Atomic int    gInside  = 0;    // calls into a hosted plug-in under way: it may run the messages, and so our tick, from inside. notes §8
 
 static void run_on_main(void ( *work )(void * user, int number), tShEngine * e) {
     if (sh_on_main_thread()) {
@@ -278,6 +282,8 @@ static bool my_turn(const tShEngine * e) {
 static void service(void * user) {
     tShEngine * e       = (tShEngine *)user;
 
+    atomic_store(&gTicked, sh_now());
+
     if (atomic_load(&gInside) > 0) {
         return;
     }
@@ -298,6 +304,7 @@ static void service(void * user) {
         if (my_turn(e)) {
             program = e->waiting;
             stop_waiting(e);
+            sh_monitor_changes(&e->monitor, sh_now());
             change_program(e, program);
             sh_switch_finished(&e->swap);
         }
@@ -332,6 +339,7 @@ tShEngine * sh_engine_create(bool effect, const tShTell * tell) {
     e->waiting   = -1;
     e->refused   = -1;
     pthread_mutex_init(&e->tableLock, NULL);
+    sh_monitor_init(&e->monitor);
     sh_switch_init(&e->swap);
     e->ticker    = sh_ticker_start(service, e);
     return e;
@@ -667,6 +675,16 @@ tShLog * sh_engine_log(tShEngine * e) {
     return &e->log;
 }
 
+tShMonitor * sh_engine_monitor(tShEngine * e) {
+    return &e->monitor;
+}
+
+tShHostNow sh_engine_host_now(tShEngine * e) {
+    return (tShHostNow){
+        e->rate, e->maxBlock, e->offline, (sh_now() - atomic_load(&e->lastBlock)) < IDLE_SECONDS
+    };
+}
+
 // ---- Audio ------------------------------------------------------------------------------------------------------
 
 void sh_engine_reset(tShEngine * e) {
@@ -690,6 +708,7 @@ static void log_phase(tShEngine * e, int was, int now) {
     }
 
     if (now == eShSwap) {
+        sh_monitor_wants(&e->monitor, sh_now());
         sh_log(&e->log, eShLogSwap, 0, (int)sh_switch_notes(&e->swap, eShNoteOff), 0.0);
     } else if (now == eShUp) {
         double whole = sh_now() - atomic_load(&e->askedAt);
@@ -699,17 +718,27 @@ static void log_phase(tShEngine * e, int was, int now) {
     }
 }
 
-// Off line there is no time to pass: wait for the switch itself, then the settling in real time
-static void wait_offline(tShEngine * e, const tShSettings * settings) {
-    double end = sh_now() + OFFLINE_SECONDS;
+static bool main_held(double since) {
+    double ticked = atomic_load(&gTicked);
 
-    while (!atomic_load(&e->swap.done) && (sh_now() < end)) {
+    return (atomic_load(&gInside) == 0) && ((sh_now() - ((ticked > since) ? ticked : since)) > HELD_SECONDS);
+}
+
+// Off line there is no time to pass: wait for the switch itself, then the settling in real time. notes §9
+static void wait_offline(tShEngine * e, const tShSettings * settings) {
+    double start = sh_now();
+
+    while (!atomic_load(&e->swap.done) && ((sh_now() - start) < OFFLINE_SECONDS)) {
         if (sh_on_main_thread()) {
             service(e);
+        } else if (main_held(start)) {
+            e->held = true;
+            return;
         } else {
             sh_sleep(0.001);
         }
     }
+    e->held = false;
     sh_sleep(settings->settleSeconds);
 }
 
@@ -734,6 +763,10 @@ void sh_engine_process(tShEngine * e, const tShSettings * settings, const tShTim
         frames_to_return(settings,                   time,                                                         rate),                                 settings->returns == eShReturnNewNotes
     };
 
+    if (e->held && atomic_load(&e->swap.done)) {
+        e->held = false;
+        sh_sleep(settings->settleSeconds);
+    }
     double       start = sh_now();
 
     atomic_store(&e->lastBlock, start);
@@ -766,10 +799,12 @@ void sh_engine_process(tShEngine * e, const tShSettings * settings, const tShTim
         right[f] *= (float)settings->gain;
     }
 
-    double took = sh_now() - start;
+    tShMonitorBlock this = {
+        (double)frames / rate, sh_now() - start, frames, !e->offline, time->playing, sh_switch_busy(&e->swap), time->tempo, atomic_load(&e->current)
+    };
 
-    if (!e->offline && (took > ((double)frames / rate))) {
-        sh_log(&e->log, eShLogLate, 0, 0, took);
+    if (sh_monitor_block(&e->monitor, &this)) {
+        sh_log(&e->log, eShLogLate, 0, 0, this.took);
     }
 
     if (e->offline && (atomic_load(&e->swap.phase) == eShSwap)) {

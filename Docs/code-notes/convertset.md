@@ -19,7 +19,8 @@ track's run of scenes goes whole to one lane, so what played together still does
 ## 3. What is left alone
 
 Frozen or switched off tracks, clips or automation in the arrangement, controls mapped to a controller or key, tracks others are routed from, plug-ins that are not
-VST3, and clips whose envelopes move a plug-in's own dial.
+VST3, and clips whose envelopes move a plug-in's own dial. The same for a dial that a Max for Live device is mapped to (Live's Envelope MIDI, an LFO): the set names it by
+its `LomId`. Program Select takes the place of the old plug-in's first dial, so until 2026-12-25 such a device went on to sweep through the programs.
 
 ## 4. Changing ahead of time
 

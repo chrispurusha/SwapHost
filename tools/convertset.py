@@ -162,7 +162,7 @@ class Track:
                     plain = {p: v for p, v in plain.items() if 'Mpe' not in p}
             self.own[k] = (plain, dials)
 
-    def stays_out(self, heard):
+    def stays_out(self, heard, held):
         """Why this one cannot be taken in, or None. notes §3"""
         if value(self.e, 'Freeze') == 'true':
             return 'frozen'
@@ -180,6 +180,8 @@ class Track:
             return 'has controls mapped to a controller or key'
         if self.id in heard:
             return 'another track takes sound or notes from it, or sends to it'
+        if any((x.get('Value') in held) and (x not in own) for own in [set(self.e.iterfind('.//MxDIdRef/LomId'))] for x in self.e.iter('LomId')):
+            return 'a Max for Live device is mapped to one of its dials'
         if any(d.tag == 'PluginDevice' and plugin_info(d) is None for d in self.devices):
             return 'has a plug-in that is not a VST3'
         places = ids_by_place(self.e)
@@ -415,6 +417,8 @@ def make_swaphost(device, which, blob):
     for p in list(params)[1:]:         # the rest were the old plug-in's
         put(p, 'ParameterName', '')
         put(p, 'ParameterId', '-1')
+    for x in params.iter('LomId'):     # nothing may go on holding the old plug-in's dials
+        x.set('Value', '0')
     put(first, 'ParameterName', 'Program Select')
     put(first, 'ParameterId', str(SELECT_ID))
     put(first, 'VisualIndex', '0')
@@ -649,6 +653,7 @@ class Converter:
         spans = [(m.start(1), text.index(f'\n\t\t\t</MidiTrack>', m.start()) + len('\n\t\t\t</MidiTrack>'))
                  for m in re.finditer(r'\n\t\t\t(<MidiTrack )', text)]
         heard = set(re.findall(r'Value="(?:Audio|Midi)(?:In|Out)/Track\.(\d+)', text))     # tracks others are routed from or to
+        held = {x for x in re.findall(r'<MxDIdRef Id=.*?<LomId Value="(\d+)"', text, re.S) if x != '0'}     # dials a Max for Live device moves. notes §3
         named = {}
         for m in re.finditer(r'\n\t\t\t<GroupTrack Id="(\d+)"', text):
             at = text.index('<EffectiveName Value="', m.end()) + 22
@@ -685,7 +690,7 @@ class Converter:
             able = []
             for t in tracks:
                 t.lay_over(places_in(chain, t.kinds))
-                why = t.stays_out(heard)
+                why = t.stays_out(heard, held)
                 other = differs(t, able) if not why else None
                 if other is not None:
                     why = f'differs in something no clip can set: {other}'

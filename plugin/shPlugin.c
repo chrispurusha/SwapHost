@@ -27,6 +27,7 @@
 #include "synthlibDefs.h"
 #include "synthlibPanelUi.h"
 #include "shPlugin.h"
+#include "shPlatform.h"
 
 #ifndef SH_VERSION_STRING
 #define SH_VERSION_STRING    "0.0.0"
@@ -273,6 +274,7 @@ static void set_at(tSwapHost * t, uint32_t id, double normalized, uint32_t offse
     }
 
     if ((id == kProgram) || (id == kSelect)) {     // its value follows once the program is in
+        sh_monitor_asked(sh_engine_monitor(t->engine), (int)lround(normalized * 127.0), id == kSelect, sh_now());
         sh_engine_ask(t->engine, (int)lround(normalized * 127.0));
         return;
     }

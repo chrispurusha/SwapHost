@@ -40,3 +40,11 @@ for the current one also how long the state itself took. It is not saved with th
 ## 8. Calls from inside a call
 A hosted plug-in may run the system's messages while it takes a state or opens its window; on Windows many do, and our tick is a message there. `gInside` counts the calls under way in
 any copy, and a tick that comes inside one does nothing: the next is 5 ms away.
+
+## 9. A render whose main thread is held
+Off line a block waits for the switch, so that none of the sound is lost. The state goes in on the main thread, and Cubase holds
+that thread for the length of an export while the blocks are made on another: each waited for the other, and every program change
+took the full 20 seconds (2026-12-25). Between blocks it does let go for a moment. So the wait watches the ticks: with none for a
+quarter of a second, and no copy of ours busy on the main thread, the block goes back silent, the switch is made as soon as the
+host lets go, and the wait for the plug-in to settle comes at the start of the next block. A host whose main thread is free, as
+Ableton Live's is, never comes to this. `EXPORT=1 tools/do-test host <plug-in> <folder> <state> <state>` tests both.

@@ -371,6 +371,90 @@ static int leftover(const char * path, const std::string &state) {
     return ok ? 0 : 1;
 }
 
+// An export: a program change on every second, rendered as fast as it goes. Held, the main thread waits for each block and runs its
+// messages only now and then, as Cubase's does - shEngine notes §9
+#define EXPORT_SECONDS    (8)
+
+static std::atomic<int> gWanted{0}, gMade{0};
+
+static void * render(void *) {
+    float left[BLOCK], right[BLOCK];
+
+    for (int b = 0; !gStop; b++) {
+        while ((gWanted <= b) && !gStop) {
+            usleep(50);
+        }
+        tShTime  time = {};
+        tShEvent note = {eShNoteOn, 0u, 0u, 50, 0.787f};
+        int64_t  at   = (int64_t)b * BLOCK;
+        int      was = (int)((at - BLOCK) / (int64_t)RATE), is = (int)(at / (int64_t)RATE);
+
+        time.playing    = true;
+        time.tempo      = 120.0;
+        time.timeSigNum = time.timeSigDen = 4;
+        time.sample     = time.continuous = at;
+        time.beat       = (double)at / RATE * 2.0;
+        time.barStart   = floor(time.beat / 4.0) * 4.0;
+
+        if ((b > 0) && (is != was)) {
+            gOuter->handler.moved.put(PROGRAM, (is % 2) / 127.0, false);
+        }
+        sh_host_process(gOuter, &time, &note, (b == 0) ? 1u : 0u, nullptr, nullptr, left, right, BLOCK);
+        gHeard.insert(gHeard.end(), left, left + BLOCK);
+        gMade           = b + 1;
+    }
+
+    return nullptr;
+}
+
+static int export_song(bool held) {
+    int       blocks  = (int)((EXPORT_SECONDS * RATE) / BLOCK);
+    double    start = seconds(), pumped = start;
+    pthread_t thread;
+    double    longest = 0.0;
+
+    gHeard.clear();
+    gStop = false;
+    gMade = gWanted = 0;
+    pthread_create(&thread, nullptr, render, nullptr);
+
+    for (int b = 0; b < blocks; b++) {
+        gWanted = b + 1;
+
+        while (gMade <= b) {
+            if (held) {
+                usleep(50);
+            } else {
+                pump(0.0005);
+            }
+        }
+
+        if ((seconds() - pumped) > 0.1) {
+            pump(0.01);
+            pumped = seconds();
+        }
+    }
+
+    gStop = true;
+    pthread_join(thread, nullptr);
+    double took = seconds() - start;
+
+    for (int s = 1; s < EXPORT_SECONDS; s++) {      // after each change, how long until it sounds again
+        size_t at = (size_t)(s * RATE) + (size_t)(0.03 * RATE), from = at;
+
+        while ((at < gHeard.size()) && (fabsf(gHeard[at]) < 1e-4f)) {
+            at++;
+        }
+        longest = fmax(longest, 0.03 + ((double)(at - from) / RATE));
+    }
+
+    bool   ok   = (took < (EXPORT_SECONDS * 1.5)) && (longest < 0.15);
+
+    printf("%s export, main thread %s: %d s of song in %.1f s, at most %.0f ms from a change to its sound\n", ok ? "ok     " : "FAILED ",
+           held ? "held" : "free", EXPORT_SECONDS, took, longest * 1000.0);
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char ** argv) {
     char       why[128] = "";
     int        states   = argc - 4;
@@ -433,6 +517,15 @@ int main(int argc, char ** argv) {
 
     sh_host_set_state(gOuter, (const uint8_t *)outer.data(), outer.size());
     printf("restored, plug-in loaded: %.2f s\n", seconds() - start);
+
+    if (getenv("EXPORT") != nullptr) {
+        sh_host_start(gOuter, RATE, BLOCK, true);
+        pump(1.0);
+        int failed = export_song(false) + export_song(true);
+
+        fflush(stdout);
+        _exit((failed == 0) ? 0 : 1);
+    }
     pthread_create(&thread, nullptr, play, nullptr);
     pump(4.0);
 

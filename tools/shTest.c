@@ -21,10 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "shSwitch.h"
 #include "shGrow.h"
 #include "shKnown.h"
+#include "shMonitor.h"
 #include "shTable.h"
 
 #define FRAMES    (64u)
@@ -233,9 +235,48 @@ static void test_grow(void) {
     check(sh_grow_leaking(&g) == 0.0, "nor is one large step");
 }
 
+static void test_monitor(void) {
+    static tShMonitor m;
+    tShMonitorBlock   b = {0.01, 0.002, 480u, true, true, false, 120.0, 4};
+    struct timespec   from, to;
+
+    sh_monitor_init(&m);
+    check(m.asked == -1, "no program change yet");
+
+    for (int i = 0; i < 1000; i++) {
+        (void)sh_monitor_block(&m, &b);
+    }
+
+    check((fabs(m.load - 0.2) < 0.001) && (fabs(m.worst - 0.2) < 1e-9) && (m.late == 0u), "a fifth of each block is 20%");
+    b.took  = 0.015;
+    check(sh_monitor_block(&m, &b) && (m.late == 1u) && (m.lateProgram == 4) && (fabs(m.worst - 1.5) < 1e-9), "a late block is counted, with its program");
+    b.timed = false;
+    check(!sh_monitor_block(&m, &b) && (m.late == 1u), "off line none is");
+    sh_monitor_clear(&m);
+    b.timed = true;
+    b.took  = 0.002;
+    (void)sh_monitor_block(&m, &b);
+    check((m.late == 0u) && (fabs(m.worst - 0.2) < 1e-9) && (m.load > 0.1), "clearing leaves the CPU as it is");
+    sh_monitor_changes(&m, 5.0);
+    check(m.wait == 0.0, "a change with nothing playing waited for nobody");
+    sh_monitor_wants(&m, 5.0);
+    sh_monitor_changes(&m, 5.25);
+    check((fabs(m.wait - 0.25) < 1e-9) && (fabs(m.waitWorst - 0.25) < 1e-9), "how long the host kept a change waiting");
+
+    clock_gettime(CLOCK_MONOTONIC, &from);
+
+    for (int i = 0; i < 1000000; i++) {
+        (void)sh_monitor_block(&m, &b);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &to);
+    printf("        a block's monitoring: %.1f ns\n", (((double)(to.tv_sec - from.tv_sec) * 1e9) + (double)(to.tv_nsec - from.tv_nsec)) / 1e6);
+}
+
 int main(void) {
     test_grow();
     test_known();
+    test_monitor();
     test_switch();
     test_return();
     test_table();

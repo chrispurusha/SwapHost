@@ -18,6 +18,7 @@ SOURCES=(
     "$HERE/src/shGrow.c"
     "$HERE/src/shKnown.c"
     "$HERE/src/shLog.c"
+    "$HERE/src/shMonitor.c"
     "$HERE/src/shSwitch.c"
     "$HERE/src/shTable.c"
 )

@@ -32,6 +32,7 @@
 #include "shPlatform.h"
 
 #define TICK_MS         (5)
+#define PATH_CHARS      (1024)
 #define PATH_MAX_       (1024)
 #define WM_TICK         (WM_APP + 1)
 #define WM_LATER        (WM_APP + 2)
@@ -177,6 +178,27 @@ static BOOL CALLBACK begin(PINIT_ONCE once, PVOID parameter, PVOID * context) {
     gMessages   = CreateWindowExW(0, kind.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, kind.hInstance, NULL);
     gMainThread = GetCurrentThreadId();
     return TRUE;
+}
+
+void sh_app_name(char * out, size_t len) {
+    wchar_t   path[PATH_CHARS];
+    DWORD     got  = GetModuleFileNameW(NULL, path, PATH_CHARS);
+    wchar_t * name = path;
+
+    path[(got < PATH_CHARS) ? got : (PATH_CHARS - 1)] = 0;
+
+    for (wchar_t * c = path; *c != 0; c++) {
+        name = ((*c == L'\\') || (*c == L'/')) ? (c + 1) : name;
+    }
+
+    if (WideCharToMultiByte(CP_UTF8, 0, name, -1, out, (int)len, NULL, NULL) == 0) {
+        out[0] = '\0';
+    }
+    char *    dot  = strrchr(out, '.');
+
+    if (dot != NULL) {
+        *dot = '\0';
+    }
 }
 
 bool sh_on_main_thread(void) {

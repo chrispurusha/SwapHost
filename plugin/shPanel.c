@@ -52,6 +52,9 @@
 #define PER_PAGE         (GRID_ROWS * GRID_COLUMNS)
 #define PAGES            (SH_PROGRAMS / PER_PAGE)
 #define LOG_PAGE         (PAGES)
+#define MONITOR_PAGE     (PAGES + 1)
+#define MONITOR_ROW_H    (21.0)
+#define MONITOR_WORDS    (104.0)
 #define LOG_ROWS         (12)
 #define LOG_ROW_H        (GRID_H / LOG_ROWS)
 #define SECTIONS_TOP     (GRID_TOP + GRID_H + 14.0)
@@ -261,7 +264,7 @@ static void draw_strip(tShEngine * e, double settle) {
     }
     say(MARGIN + 10.0, STRIP_TOP + 27.0, 11.0, ((problem[0] != '\0') || ((care[0] != '\0') && !sh_engine_switching(e))) ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_GREY_7, line);
     button(strip_button(0), "Store", COLOUR_NOW, (tRgb)RGB_BLACK);
-    button(strip_button(1), sh_engine_window_open(e) ? "Close Window" : "Open Window", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
+    button(strip_button(1), sh_engine_window_open(e) ? "Hide Plug-in" : "Show Plug-in", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
     button(strip_button(2), "Choose Plug-in", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
 }
 
@@ -350,17 +353,141 @@ static void draw_log(tShEngine * e) {
     }
 }
 
+// ---- What it costs, and the host. shMonitor notes ---------------------------------------------------------------
+
+static void fact(int column, int row, const char * what, tRgb colour, const char * text) {
+    double x = MARGIN + 10.0 + (column * ((CANVAS_W - (2.0 * MARGIN)) / 2.0)), y = GRID_TOP + 28.0 + (row * MONITOR_ROW_H);
+
+    say(x, y, 11.0, (tRgb)RGB_GREY_7, what);
+    say(x + MONITOR_WORDS, y, 11.0, colour, text);
+}
+
+static tRgb care_if(bool care) {
+    return care ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_WHITE;
+}
+
+static void ago(double seconds, char * out, size_t len) {
+    if (seconds < 1.0) {
+        snprintf(out, len, "just now");
+    } else if (seconds < 100.0) {
+        snprintf(out, len, "%.0f s ago", seconds);
+    } else {
+        snprintf(out, len, "%.0f minutes ago", seconds / 60.0);
+    }
+}
+
+static void draw_cost(tShEngine * e, const tShMonitor * m) {
+    double   last = sh_engine_last_seconds(e), whole = sh_engine_whole_seconds(e, sh_engine_current(e)), slowest = 0.0;
+    uint32_t late = atomic_load(&m->late);
+    int      slow = 0;
+    char     text[160];
+
+    snprintf(text, sizeof(text), "%.1f%% of a block's time, at most %.0f%%", atomic_load(&m->load) * 100.0, atomic_load(&m->worst) * 100.0);
+    fact(0, 0, "CPU", care_if(atomic_load(&m->load) > 0.8), text);
+
+    if (late == 0u) {
+        snprintf(text, sizeof(text), "None");
+    } else {
+        snprintf(text, sizeof(text), "%u, the last %.1f ms, %s program %d", late, atomic_load(&m->lateSeconds) * 1000.0,
+                 atomic_load(&m->lateChanging) ? "changing from" : "in", atomic_load(&m->lateProgram) + 1);
+    }
+    fact(0, 1, "Late blocks", care_if(late > 0u), text);
+
+    if (whole > 0.0) {
+        snprintf(text, sizeof(text), "Program %d: in %.0f ms, sounding after %.0f ms", sh_engine_current(e) + 1, last * 1000.0, whole * 1000.0);
+    } else {
+        snprintf(text, sizeof(text), "None yet");
+    }
+    fact(0, 2, "Last change", (tRgb)RGB_WHITE, text);
+
+    for (int i = 0; i < SH_PROGRAMS; i++) {
+        if (sh_engine_whole_seconds(e, i) > slowest) {
+            slowest = sh_engine_whole_seconds(e, i);
+            slow    = i;
+        }
+    }
+
+    if (slowest > 0.0) {
+        snprintf(text, sizeof(text), "Program %d: sounding after %.0f ms", slow + 1, slowest * 1000.0);
+    }
+    fact(0, 3, "Slowest", (tRgb)RGB_WHITE, text);
+    snprintf(text, sizeof(text), "%.0f ms, at most %.0f ms", atomic_load(&m->wait) * 1000.0, atomic_load(&m->waitWorst) * 1000.0);
+    fact(0, 4, "Kept waiting", care_if(atomic_load(&m->waitWorst) > 0.25), (slowest > 0.0) ? text : "None yet");
+    snprintf(text, sizeof(text), "%u samples", sh_engine_latency(e));
+    fact(0, 5, "Latency", (tRgb)RGB_WHITE, text);
+}
+
+static void draw_host(tShEngine * e, const tShMonitor * m) {
+    static char   app[80];
+    static double megabytes, readAt;    // of the whole host, so one for every open panel
+    tShHostNow    host  = sh_engine_host_now(e);
+    int           asked = atomic_load(&m->asked);
+    char          text[160], when[32];
+
+    if (app[0] == '\0') {
+        sh_app_name(app, sizeof(app));
+    }
+
+    if ((sh_now() - readAt) > 1.0) {
+        megabytes = sh_megabytes();
+        readAt    = sh_now();
+    }
+    fact(1, 0, "Host", (tRgb)RGB_WHITE, app);
+
+    if (host.running) {
+        snprintf(text, sizeof(text), "%.0f Hz, blocks of %u, up to %u", host.rate, atomic_load(&m->frames), host.maxBlock);
+    } else {
+        snprintf(text, sizeof(text), "%.0f Hz, blocks of up to %u", host.rate, host.maxBlock);
+    }
+    fact(1, 1, "Audio", (tRgb)RGB_WHITE, text);
+
+    if (!host.running) {
+        snprintf(text, sizeof(text), "Not running this copy");
+    } else {
+        snprintf(text, sizeof(text), "%s, %.2f BPM", host.offline ? "Exporting" : (atomic_load(&m->playing) ? "Playing" : "Stopped"), atomic_load(&m->tempo));
+    }
+    fact(1, 2, "Now", (tRgb)RGB_WHITE, text);
+
+    if (asked < 0) {
+        snprintf(text, sizeof(text), "None yet from the host");
+    } else {
+        ago(sh_now() - atomic_load(&m->askedAt), when, sizeof(when));
+        snprintf(text, sizeof(text), "%d%s, %s%s", asked + 1, atomic_load(&m->askedByDial) ? " by Program Select" : "", when, sh_engine_used(e, asked) ? "" : ": empty");
+    }
+    fact(1, 3, "Program change", care_if((asked >= 0) && !sh_engine_used(e, asked)), text);
+    snprintf(text, sizeof(text), (megabytes < 1000.0) ? "%.0f MB" : "%.1f GB", (megabytes < 1000.0) ? megabytes : (megabytes / 1024.0));
+    fact(1, 4, "Host's memory", (tRgb)RGB_WHITE, text);
+}
+
+static void draw_monitor(tShEngine * e) {
+    double half = (CANVAS_W - (2.0 * MARGIN)) / 2.0;
+
+    set_rgb_colour((tRgb)RGB_GREY_2);
+    render_rectangle(mainArea, (tRectangle){{MARGIN, GRID_TOP}, {CANVAS_W - (2.0 * MARGIN), GRID_H}});
+    say(MARGIN + 10.0, GRID_TOP + 7.0, 12.0, COLOUR_NOW, "THIS COPY AND ITS PLUG-IN");
+    say(MARGIN + 10.0 + half, GRID_TOP + 7.0, 12.0, COLOUR_USED, "THE HOST");
+    draw_cost(e, sh_engine_monitor(e));
+    draw_host(e, sh_engine_monitor(e));
+}
+
+static const char * tab_name(int page, char * out, size_t len) {
+    if (page >= PAGES) {
+        return (page == LOG_PAGE) ? "Log" : "Monitor";
+    }
+    snprintf(out, len, "%d-%d", (page * PER_PAGE) + 1, (page + 1) * PER_PAGE);
+    return out;
+}
+
 static void panel_top(void * user) {
     tShEngine * e = sh_plugin_engine(user);
     char        text[24];
 
     draw_strip(e, sh_plugin_settle(user));
 
-    for (int page = 0; page <= PAGES; page++) {
+    for (int page = 0; page <= MONITOR_PAGE; page++) {
         bool holds = (page < PAGES) && ((sh_engine_current(e) / PER_PAGE) == page);
 
-        snprintf(text, sizeof(text), "%d-%d", (page * PER_PAGE) + 1, (page + 1) * PER_PAGE);
-        button(tab_rect(page), (page == LOG_PAGE) ? "Log" : text,
+        button(tab_rect(page), tab_name(page, text, sizeof(text)),
                (page == gPage) ? (tRgb)RGB_GREY_7 : (holds ? synthlib_button_off_colour(COLOUR_NOW) : (tRgb)RGB_GREY_3),
                (page == gPage) ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
     }
@@ -371,6 +498,9 @@ static void panel_top(void * user) {
         button(log_button(1), on ? "ON" : "OFF", on ? COLOUR_NOW : synthlib_button_off_colour(COLOUR_NOW), on ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
         button(log_button(0), "Clear", (tRgb)RGB_GREY_5, (tRgb)RGB_BLACK);
         draw_log(e);
+    } else if (gPage == MONITOR_PAGE) {
+        button(log_button(0), "Clear", (tRgb)RGB_GREY_5, (tRgb)RGB_BLACK);
+        draw_monitor(e);
     } else {
         draw_programs(e);
     }
@@ -402,7 +532,7 @@ static bool panel_press(void * user, tCoord at) {
         return true;
     }
 
-    for (int page = 0; page <= PAGES; page++) {
+    for (int page = 0; page <= MONITOR_PAGE; page++) {
         if (inside(tab_rect(page), at)) {
             gPage = page;
             gBack = 0u;
@@ -417,6 +547,11 @@ static bool panel_press(void * user, tCoord at) {
 
     if ((gPage == LOG_PAGE) && inside(log_button(0), at)) {
         sh_log_clear(sh_engine_log(e));
+        return true;
+    }
+
+    if ((gPage == MONITOR_PAGE) && inside(log_button(0), at)) {
+        sh_monitor_clear(sh_engine_monitor(e));
         return true;
     }
     int program = cell_at(at);
@@ -540,11 +675,11 @@ static bool panel_lit(void * user, uint32_t id, const double * values) {
 static void action_start(int index) {
     (void)index;
     show_alert("Getting Started",
-               "Choose Plug-in picks the VST3 to host, and Open Window shows it. Set a sound in it, then click an empty program to "
+               "Choose Plug-in picks the VST3 to host, and Show Plug-in opens its own window. Set a sound in it, then click an empty program to "
                "store it there. Do the same for each sound.\n\n"
                "A program change from the host, or a click here, puts that sound in. In Ableton Live, set the clip's Pgm to the "
                "number shown here. It works whether or not the plug-in follows program changes itself.\n\n"
-               "The small window at the right of a program opens the plug-in on it: what you change there is kept in that program when you "
+               "The small window at the right of a program goes to it and shows the plug-in there: what you change there is kept in that program when you "
                "close it.\n\nRight-click a program to store over it, name it or clear it. Everything is saved in the host's project.\n\n"
                "One copy plays one sound at a time: sounds heard together need a copy each. SwapHost FX does the same for an effect.");
 }
@@ -570,6 +705,17 @@ static void action_log(int index) {
                "and any block that came late. Scroll for the older lines.");
 }
 
+static void action_monitor(int index) {
+    (void)index;
+    show_alert("The Monitor",
+               "CPU is the part of each block's time that this copy and its plug-in take: near 100% the sound breaks up. Late blocks took longer than "
+               "they last, and may have been heard as a click.\n\n"
+               "Kept waiting is how long a change stood in line before it could begin: for the host, or for other copies changing at the same time.\n\n"
+               "Program change is the last one the host sent. \"None yet\" while clips with program changes play means the host is not passing them on: "
+               "check the track and its MIDI channel. A click in this window does not count.\n\n"
+               "The memory is that of the whole host. Clear sets the late blocks and the highest values back to nothing.");
+}
+
 static void action_warnings(int index) {
     (void)index;
     show_alert("Times and Warnings",
@@ -587,7 +733,7 @@ static void action_about(int index) {
 }
 
 static void open_help_menu(tCoord anchor) {
-    static tMenuItem items[6];
+    static tMenuItem items[7];
 
     items[0] = (tMenuItem){
         "Getting Started...", ITEM, action_start, 0, NULL, 0, 0.0, NULL
@@ -599,12 +745,15 @@ static void open_help_menu(tCoord anchor) {
         "The Log...", ITEM, action_log, 0, NULL, 0, 0.0, NULL
     };
     items[3] = (tMenuItem){
-        "Times and Warnings...", ITEM, action_warnings, 0, NULL, 0, 0.0, NULL
+        "The Monitor...", ITEM, action_monitor, 0, NULL, 0, 0.0, NULL
     };
     items[4] = (tMenuItem){
+        "Times and Warnings...", ITEM, action_warnings, 0, NULL, 0, 0.0, NULL
+    };
+    items[5] = (tMenuItem){
         "About SwapHost...", ITEM, action_about, 0, NULL, 0, 0.0, NULL
     };
-    items[5] = END_OF_MENU;
+    items[6] = END_OF_MENU;
     open_context_menu(anchor, items, 0, 0.0);
 }
 

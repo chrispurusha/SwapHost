@@ -59,6 +59,14 @@ The built VST3 with Kontakt inside, four of the states as programs (`tools/do-te
 level of a fresh load from half a second on, longest block 8.8 ms of 10.7, 1.6 to 1.8 GB, saved and restored to the same
 bytes.
 
+The Program Select parameter does the same as a program change and can be automated, so a clip's envelope can carry it.
+
+Fades last a time in ms, or a note length (1/32 to a bar) at the host's tempo. Held notes come back at once, on the next beat, on the next bar, or not at all
+(Return): a phrase instrument follows the song position, so it comes back in step either way. The icon beside a program opens the hosted plug-in's window on it.
+
+One large set in Ableton Live 12.4.17 (2026-12-25), kicks and basses left alone, 126 of its tracks in 23: ready in 45 to 48 s against 73 to 75, footprint 38 GB
+against 67. Cold jumps between scenes: everything was in after 0.75 to 2.3 s, quick instruments after about 40 ms, the shortest changes first.
+
 ## 5. Limits now
 
 - VST3 plug-ins only are hosted; the main stereo output only.
@@ -70,8 +78,17 @@ bytes.
 
 1. **No gap: a second, waiting instance.** The next program is put into it ahead of time, and the old sound plays until it is
    ready. Two instances instead of one, still not fourteen.
-2. **Import from a Live set**: fill the table from the plug-in's existing instances.
+2. **Knowing sooner in a set played in any order.** A small device in Live could see that a scene has been launched and is waiting for its bar, and ask for the
+   program then: up to a bar's notice. With the waiting instance above, no gap at all.
 3. A chain of plug-ins; the table then holds a state for each.
-4. Host-automatable parameters handed on to the hosted plug-in.
+4. A set of automatable slots, each given one of the hosted plug-in's parameters.
 5. Audio Units as hosted plug-ins; more outputs.
 6. Windows: the host is plain VST3 apart from its window and bundle loading.
+7. Kontakt's own memory settings: how much of each sample it preloads. Measure memory, change time and dropouts at several sizes, and say which
+   suits one Kontakt that switches; less preloaded may also make each change quicker.
+
+## 7. Before a release
+
+- `installer.txt` in the top folder (`plugin|SwapHost|Instruments and effects|...`) and a `do-release`, so ChrisPurushaInstaller lists it; the installer's link near
+  the top of the README and in the release notes.
+- The name is a working one.

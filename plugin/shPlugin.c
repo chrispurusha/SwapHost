@@ -55,6 +55,10 @@ static tSynthLibParam gParams[kParamCount]         = {
     {kKeepEdits, "Keep Edits",            "Keep",    eSynthLibUnitIndexed,              0.0,    1.0,            1.0,   1, NONE, SYNTHLIB_PARAM_LIST                                                  },
     {kOutput,    "Output",                "Output",  eSynthLibUnitDecibels,           -24.0,   12.0,    24.0 / 36.0,  72, NONE,                                                                     0},
     {kProgram,   "Program",               "Program", eSynthLibUnitIndexed,              0.0,  127.0,            0.0, 127, NONE, SYNTHLIB_PARAM_LIST | SYNTHLIB_PARAM_PROGRAM | SYNTHLIB_PARAM_NO_SAVE},
+    {kSelect,    "Program Select",        "Select",  eSynthLibUnitIndexed,              0.0,  127.0,            0.0, 127, NONE, SYNTHLIB_PARAM_LIST | SYNTHLIB_PARAM_NO_SAVE                         },
+    {kReturn,    "Held Notes Return",     "Return",  eSynthLibUnitIndexed,              0.0,    3.0,            0.0,   3, NONE, SYNTHLIB_PARAM_LIST                                                  },
+    {kDown,      "Fade Down Length",      "Down",    eSynthLibUnitIndexed,              0.0,    6.0,            0.0,   6, NONE, SYNTHLIB_PARAM_LIST                                                  },
+    {kUp,        "Fade Up Length",        "Up",      eSynthLibUnitIndexed,              0.0,    6.0,            0.0,   6, NONE, SYNTHLIB_PARAM_LIST                                                  },
 };
 
 typedef struct {
@@ -62,8 +66,9 @@ typedef struct {
     _Atomic double value[kPanelCount];
     tShEvent       events[SH_EVENTS_MAX];
     uint32_t       count;
-    int64_t        run;           // samples since it was made
-    uint8_t *      saved;         // between the host asking how much and taking it
+    int64_t        run;                // samples since it was made
+    bool           moved[SH_CONTROLS]; // notes §2
+    uint8_t *      saved;              // between the host asking how much and taking it
     size_t         savedLen;
 } tSwapHost;
 
@@ -83,6 +88,10 @@ static double plain(tSwapHost * t, uint32_t id) {
     return plain_of(id, atomic_load(&t->value[id]));
 }
 
+double sh_plugin_settle(void * inst) {
+    return plain((tSwapHost *)inst, kSettle) * 0.001;
+}
+
 static double gain_of(double db) {
     return pow(10.0, db / 20.0);
 }
@@ -96,6 +105,7 @@ static void latency_changed(void * user) {
 // Not told to the host: it would hand the program back as one to go to. shEngine notes §2
 static void program_changed(void * user, int program) {
     atomic_store(&((tSwapHost *)user)->value[kProgram], program / 127.0);
+    atomic_store(&((tSwapHost *)user)->value[kSelect], program / 127.0);
 }
 
 static void * sh_create(const tSynthLibPluginDesc * desc) {
@@ -161,6 +171,17 @@ static void sh_pressure(void * inst, uint8_t channel, uint8_t note, float pressu
     hear((tSwapHost *)inst, (tShEvent){eShPressure, offset, channel, note, pressure});
 }
 
+// By the tempo of the block, so it follows a change of it
+static double fade_seconds(tSwapHost * t, uint32_t id, const tShTime * time) {
+    static const double kBeats[] = {0.0, 0.125, 0.25, 0.5, 1.0, 2.0};
+    int                 length   = (int)lround(plain(t, id));
+
+    if (length == 0) {
+        return plain(t, kFadeTime) * 0.001;
+    }
+    return ((length < 6) ? kBeats[length] : ((time->timeSigNum * 4.0) / time->timeSigDen)) * 60.0 / time->tempo;
+}
+
 static void sh_process(void * inst, const float *const * in, uint32_t numIn, float ** out, uint32_t numOut, uint32_t frames,
                        const tSynthLibTransport * at) {
     tSwapHost * t        = (tSwapHost *)inst;
@@ -174,11 +195,11 @@ static void sh_process(void * inst, const float *const * in, uint32_t numIn, flo
     tShSettings settings = {
         .fade          = plain(t,                                           kFade) >= 0.5,
         .floorGain     = (floorDb <= FADE_OFF_DB) ? 0.0 : gain_of(floorDb),
-        .fadeSeconds   = plain(t,                                           kFadeTime) * 0.001,
         .settleSeconds = plain(t,                                           kSettle) * 0.001,
         .warmNote      = (plain(t,                                          kWarm) >= 0.5) ? (int)lround(plain(t,kWarmNote)) : -1,
         .pause         = plain(t,                                           kPause) >= 0.5,
         .gain          = gain_of(plain(t,                                   kOutput)),
+        .returns       = (int)lround(plain(t,                               kReturn)),
     };
     tShTime     time     = {
         .playing    = known && at->playing,
@@ -195,6 +216,9 @@ static void sh_process(void * inst, const float *const * in, uint32_t numIn, flo
         .continuous = t->run,
     };
 
+    settings.fadeSeconds = fade_seconds(t, kDown, &time);
+    settings.riseSeconds = fade_seconds(t, kUp, &time);
+
     for (uint32_t c = 0; c < 2u; c++) {
         const float * from = ((in != NULL) && (numIn > 0u)) ? in[(c < numIn) ? c : 0u] : NULL;
 
@@ -206,14 +230,40 @@ static void sh_process(void * inst, const float *const * in, uint32_t numIn, flo
     }
 
     sh_engine_process(t->engine, &settings, &time, t->events, t->count, out[0], out[1], frames);
-    t->run  += frames;
-    t->count = 0u;
+    t->run              += frames;
+    t->count             = 0u;
 }
 
 // ---- Parameters -------------------------------------------------------------------------------------------------
 
+static double at_rest(uint32_t control) {   // notes §2
+    switch (control) {
+        case 7u:
+            return 100.0 / 127.0;
+
+        case 11u:
+            return 1.0;
+
+        case 8u:
+        case 10u:
+            return 64.0 / 127.0;
+
+        case 129u:
+            return 0.5;
+
+        default:
+            return 0.0;
+    }
+}
+
 static void set_at(tSwapHost * t, uint32_t id, double normalized, uint32_t offset) {
     if ((id >= kControl) && (id < (kControl + SH_CONTROLS))) {
+        uint32_t control = id - kControl;
+
+        if (!t->moved[control] && (fabs(normalized - at_rest(control)) < 1e-4)) {   // a host saying where all of them stand
+            return;
+        }
+        t->moved[control] = true;
         hear(t, (tShEvent){eShControl, offset, 0u, (uint8_t)(id - kControl), (float)normalized});
         return;
     }
@@ -222,7 +272,7 @@ static void set_at(tSwapHost * t, uint32_t id, double normalized, uint32_t offse
         return;
     }
 
-    if (id == kProgram) {     // its value follows once the program is in
+    if ((id == kProgram) || (id == kSelect)) {     // its value follows once the program is in
         sh_engine_ask(t->engine, (int)lround(normalized * 127.0));
         return;
     }
@@ -288,7 +338,7 @@ bool sh_dial_text(uint32_t id, double normalized, char * out, size_t len) {
 static bool sh_param_text(const tSynthLibPluginDesc * desc, void * inst, uint32_t id, double normalized, char * out, size_t len) {
     (void)desc;
 
-    if (id == kProgram) {
+    if ((id == kProgram) || (id == kSelect)) {
         int          program = (int)lround(normalized * 127.0);
         const char * name    = (inst != NULL) ? sh_engine_name(sh_plugin_engine(inst), program) : "";
 
@@ -334,7 +384,14 @@ static uint32_t sh_state_params(const tSynthLibPluginDesc * desc, const void * d
     out[0] = (tSynthLibParamValue){
         kProgram, program / 127.0
     };
-    return 1u;
+
+    if (capacity < 2u) {
+        return 1u;
+    }
+    out[1] = (tSynthLibParamValue){
+        kSelect, program / 127.0
+    };
+    return 2u;
 }
 
 // ---- The plug-ins -----------------------------------------------------------------------------------------------
@@ -420,7 +477,7 @@ static const tSynthLibPluginSet * plugin_variants(void) {
             snprintf(titles[c], sizeof(titles[c]), "%s", (c == 128u) ? "Pressure" : "Bend");
         }
         gParams[kPanelCount + c] = (tSynthLibParam){
-            kControl + c, titles[c], titles[c], eSynthLibUnitGeneric, 0.0, 1.0, (c == 129u) ? 0.5 : 0.0, 0, (int16_t)c,
+            kControl + c, titles[c], titles[c], eSynthLibUnitGeneric, 0.0, 1.0, at_rest(c), 0, (int16_t)c,
             SYNTHLIB_PARAM_HIDDEN | SYNTHLIB_PARAM_NO_SAVE
         };
     }

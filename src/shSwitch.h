@@ -55,8 +55,11 @@ typedef struct {
     bool     fade;
     float    floor;          // gain while switching
     uint32_t fadeFrames;     // from 1 to 0
+    uint32_t riseFrames;     // ... and back
     uint32_t settleFrames;
     int      warmNote;       // played while it settles, -1 none: notes §3
+    uint32_t returnFrames;   // from this block to where the held notes may come back: notes §4
+    bool     newNotesOnly;   // ... or they do not
 } tShSwitchHow;
 
 // notes §1: one per instance

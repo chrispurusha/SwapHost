@@ -152,7 +152,7 @@ struct Bus {
 }
 
 struct tShHost {
-    std::string                  name, vendor;
+    std::string                  bundle, name, vendor;
     IComponent *                 component  = nullptr;
     IEditController *            controller = nullptr;
     bool                         separate   = false;
@@ -177,34 +177,58 @@ struct tShHost {
     id                           onSize = nil, onClose = nil;
 };
 
-// ---- Bundles, never unloaded ------------------------------------------------------------------------------------
+// ---- Bundles: told when their last plug-in has gone, their code kept (notes §5) ----------------------------------
 
-static IPluginFactory * factory_of(const std::string &bundle) {
-    static std::map<std::string, IPluginFactory *> gLoaded;
-    auto                                           it      = gLoaded.find(bundle);
+typedef struct {
+    void *           handle;
+    IPluginFactory * factory;
+    unsigned         uses;
+} tBundle;
 
-    if (it != gLoaded.end()) {
-        return it->second;
+static std::map<std::string, tBundle> gBundle;
+
+static IPluginFactory * take_bundle(const std::string &bundle) {
+    tBundle          &b   = gBundle[bundle];
+
+    if (b.uses > 0) {
+        b.uses++;
+        return b.factory;
     }
-    NSString *                                     path    = @(bundle.c_str());
-    NSString *                                     binary  = [[NSBundle bundleWithPath:path] executablePath];
-    void *                                         handle  = (binary != nil) ? dlopen(binary.UTF8String, RTLD_NOW | RTLD_LOCAL) : nullptr;
-    IPluginFactory *                               factory = nullptr;
+    NSString *       path = @(bundle.c_str());
 
-    if (handle != nullptr) {
-        bool             (*entry)(CFBundleRef) = (bool (*)(CFBundleRef))dlsym(handle, "bundleEntry");
-        IPluginFactory * (*get)(void) = (IPluginFactory * (*)(void))dlsym(handle, "GetPluginFactory");
+    if (b.handle == nullptr) {
+        NSString * binary = [[NSBundle bundleWithPath:path] executablePath];
 
-        if (entry != nullptr) {
-            entry(CFBundleCreate(nullptr, (__bridge CFURLRef)[NSURL fileURLWithPath:path isDirectory:YES]));
-        }
-        factory = (get != nullptr) ? get() : nullptr;
+        b.handle = (binary != nil) ? dlopen(binary.UTF8String, RTLD_NOW | RTLD_LOCAL) : nullptr;
     }
 
-    if (factory != nullptr) {
-        gLoaded[bundle] = factory;
+    if (b.handle == nullptr) {
+        return nullptr;
     }
-    return factory;
+    bool             (*entry)(CFBundleRef) = (bool (*)(CFBundleRef))dlsym(b.handle, "bundleEntry");
+    IPluginFactory * (*get)(void) = (IPluginFactory * (*)(void))dlsym(b.handle, "GetPluginFactory");
+
+    if (entry != nullptr) {
+        entry(CFBundleCreate(nullptr, (__bridge CFURLRef)[NSURL fileURLWithPath:path isDirectory:YES]));
+    }
+    b.factory = (get != nullptr) ? get() : nullptr;
+    b.uses    = (b.factory != nullptr) ? 1 : 0;
+    return b.factory;
+}
+
+static void let_go_of_bundle(const std::string &bundle) {
+    tBundle &b = gBundle[bundle];
+
+    if ((b.uses == 0) || (--b.uses > 0)) {
+        return;
+    }
+    b.factory->release();
+    b.factory = nullptr;
+    bool    (*leave)(void) = (bool (*)(void))dlsym(b.handle, "bundleExit");
+
+    if (leave != nullptr) {
+        leave();
+    }
 }
 
 // The first class of the kind wanted, or else the first there is
@@ -250,10 +274,39 @@ static bool choose_class(IPluginFactory * factory, bool effect, TUID cid, tShHos
     return found;
 }
 
+bool sh_host_find(const char * bundle, char * out, size_t len) {
+    NSFileManager * files = [NSFileManager defaultManager];
+    NSString *      want  = @(bundle);
+
+    snprintf(out, len, "%s", bundle);
+
+    if ([files fileExistsAtPath:want]) {
+        return true;
+    }
+
+    for (NSString * folder in @[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Audio/Plug-Ins/VST3"], @"/Library/Audio/Plug-Ins/VST3"]) {
+        NSDirectoryEnumerator * all = [files enumeratorAtPath:folder];
+
+        for (NSString * at in all) {
+            if (![at.pathExtension.lowercaseString isEqualToString:@"vst3"]) {
+                continue;
+            }
+            [all skipDescendants];
+
+            if ([at.lastPathComponent isEqualToString:want.lastPathComponent]) {
+                snprintf(out, len, "%s", [folder stringByAppendingPathComponent:at].fileSystemRepresentation);
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 // ---- Made and taken down ----------------------------------------------------------------------------------------
 
 tShHost * sh_host_create(const char * bundle, bool effect, char * error, size_t errorLen) {
-    IPluginFactory * factory = factory_of(bundle);
+    IPluginFactory * factory = take_bundle(bundle);
 
     if (factory == nullptr) {
         snprintf(error, errorLen, "%s", [[NSFileManager defaultManager] fileExistsAtPath:@(bundle)] ? "It could not be loaded." : "It is not installed.");
@@ -262,10 +315,13 @@ tShHost * sh_host_create(const char * bundle, bool effect, char * error, size_t 
     tShHost *        h       = new tShHost();
     TUID             cid, controllerId;
 
+    h->bundle = bundle;
+
     if (  !choose_class(factory, effect, cid, h) || (factory->createInstance(cid, IComponent::iid, (void **)&h->component) != kResultTrue)
        || (h->component == nullptr)) {
         snprintf(error, errorLen, "It holds no plug-in that can be made.");
         delete h;
+        let_go_of_bundle(bundle);
         return nullptr;
     }
     h->component->initialize(&gHostApp);
@@ -354,7 +410,10 @@ void sh_host_destroy(tShHost * h) {
     }
     h->component->terminate();
     h->component->release();
+    std::string bundle = h->bundle;
+
     delete h;
+    let_go_of_bundle(bundle);
 }
 
 static void find_controls(tShHost * h) {
@@ -692,6 +751,12 @@ void sh_host_close_window(tShHost * h) {
     h->view    = nullptr;
     [h->panel close];
     h->panel   = nil;
+}
+
+void sh_host_title(tShHost * h, const char * title) {
+    if (h->panel != nil) {
+        h->panel.title = @(title);
+    }
 }
 
 bool sh_host_open_window(tShHost * h, const char * title, void (*closed)(void * user), void * user) {

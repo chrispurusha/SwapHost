@@ -35,6 +35,10 @@ enum {
     kKeepEdits,
     kOutput,
     kProgram,
+    kSelect,                               // the same, for a host to automate. shEngine notes §5
+    kReturn,
+    kDown,                                 // the fades' lengths: Time, or a part of a bar
+    kUp,
     kPanelCount,
     kControl    = 1000,                    // + a controller: hidden, on to the hosted plug-in
     kParamCount = kPanelCount + SH_CONTROLS
@@ -43,12 +47,13 @@ enum {
 #define FADE_OFF_DB    (-60.0)
 
 tShEngine * sh_plugin_engine(void * inst);
+double sh_plugin_settle(void * inst);    // seconds
 bool sh_dial_text(uint32_t id, double normalized, char * out, size_t len);
 void * sh_panel_create_view(const tSynthLibPluginDesc * desc, void * inst, double width, double height);
 bool sh_panel_value_name(uint32_t id, double normalized, char * out, size_t len);
 double sh_param_default(uint32_t id);
 
 #define CANVAS_W    (800.0)
-#define CANVAS_H    (452.0)
+#define CANVAS_H    (424.0)
 
 #endif

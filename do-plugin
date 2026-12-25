@@ -14,6 +14,8 @@ SOURCES=(
     "$HERE/plugin/shPanel.m"
     "$HERE/src/shEngine.m"
     "$HERE/src/shHost.mm"
+    "$HERE/src/shGrow.c"
+    "$HERE/src/shKnown.c"
     "$HERE/src/shLog.c"
     "$HERE/src/shSwitch.c"
     "$HERE/src/shTable.c"

@@ -71,11 +71,11 @@ static void give(tShSwitch * s, tShEvent event) {
     }
 }
 
-static void give_held(tShSwitch * s, tShEventKind kind) {
+static void give_held(tShSwitch * s, tShEventKind kind, uint32_t offset) {
     for (int c = 0; c < 16; c++) {
         for (int k = 0; k < 128; k++) {
             if (s->held[c][k] > 0.0f) {
-                give(s, (tShEvent){kind, 0u, (uint8_t)c, (uint8_t)k, (kind == eShNoteOn) ? s->held[c][k] : 0.0f});
+                give(s, (tShEvent){kind, offset, (uint8_t)c, (uint8_t)k, (kind == eShNoteOn) ? s->held[c][k] : 0.0f});
             }
         }
     }
@@ -121,7 +121,7 @@ void sh_switch_begin(tShSwitch * s, const tShSwitchHow * how, const tShEvent * e
     }
 
     if ((phase == eShDown) && (!how->fade || (s->gain <= how->floor))) {
-        give_held(s, eShNoteOff);
+        give_held(s, eShNoteOff, 0u);
         s->requested = false;
         phase        = eShSwap;
     } else if ((phase == eShSwap) && s->requested && atomic_exchange(&s->done, false)) {
@@ -138,7 +138,9 @@ void sh_switch_begin(tShSwitch * s, const tShSwitchHow * how, const tShEvent * e
         s->requested = false;
         phase        = eShSwap;
     }
-    bool resumes = (phase == eShSettle) && (s->settleLeft == 0u);
+    bool     resumes = (phase == eShSettle) && (s->settleLeft == 0u) && (how->newNotesOnly || (how->returnFrames < frames));
+    uint32_t at      = how->newNotesOnly ? 0u : how->returnFrames;
+    uint32_t next    = 0u;
 
     if ((s->warming >= 0) && (phase != eShSettle)) {     // a newer program took over
         give(s, (tShEvent){eShNoteOff, 0u, 0u, (uint8_t)s->warming, 0.0f});
@@ -150,15 +152,23 @@ void sh_switch_begin(tShSwitch * s, const tShSwitchHow * how, const tShEvent * e
             give(s, (tShEvent){eShNoteOff, 0u, 0u, (uint8_t)s->warming, 0.0f});
             s->warming = -1;
         }
+
+        if (how->newNotesOnly) {
+            sh_switch_forget(s);
+        }
+
+        while ((next < count) && (events[next].offset <= at)) {    // notes §4: what starts there comes back with the rest
+            remember(s, &events[next++]);
+        }
         give_controls(s);
-        give_held(s, eShNoteOn);
+        give_held(s, eShNoteOn, at);
         phase = eShUp;
     } else if (phase == eShSettle) {
         s->settleLeft -= (s->settleLeft > frames) ? frames : s->settleLeft;
     }
-    bool hears   = (phase == eShPlaying) || (phase == eShDown) || (phase == eShUp);
+    bool hears = (phase == eShPlaying) || (phase == eShDown) || (phase == eShUp);
 
-    for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t i = next; i < count; i++) {
         remember(s, &events[i]);
 
         if (hears) {
@@ -170,10 +180,11 @@ void sh_switch_begin(tShSwitch * s, const tShSwitchHow * how, const tShEvent * e
 }
 
 void sh_switch_end(tShSwitch * s, const tShSwitchHow * how, float * left, float * right, uint32_t frames) {
-    int   phase = atomic_load(&s->phase);
-    bool  low   = how->fade && ((phase == eShDown) || (phase == eShSwap) || (phase == eShSettle));
-    float to    = low ? how->floor : 1.0f;
-    float step  = (how->fadeFrames > 0u) ? (1.0f / (float)how->fadeFrames) : 1.0f;
+    int      phase = atomic_load(&s->phase);
+    bool     low   = how->fade && ((phase == eShDown) || (phase == eShSwap) || (phase == eShSettle));
+    float    to    = low ? how->floor : 1.0f;
+    uint32_t over  = low ? how->fadeFrames : how->riseFrames;
+    float    step  = (over > 0u) ? (1.0f / (float)over) : 1.0f;
 
     if ((s->gain != 1.0f) || (to != 1.0f)) {
         for (uint32_t f = 0; f < frames; f++) {

@@ -17,11 +17,14 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "shSwitch.h"
+#include "shGrow.h"
+#include "shKnown.h"
 #include "shTable.h"
 
 #define FRAMES    (64u)
@@ -57,7 +60,7 @@ static bool gave(tShEventKind kind, int key) {
 }
 
 static void test_switch(void) {
-    tShSwitchHow how    = {true, 0.0f, 100u, 200u, -1};
+    tShSwitchHow how    = {true, 0.0f, 100u, 100u, 200u, -1, 0u, false};
     tShEvent     on38 = {eShNoteOn, 0u, 0u, 38u, 0.8f}, on50 = {eShNoteOn, 3u, 0u, 50u, 0.8f}, off38 = {eShNoteOff, 5u, 0u, 38u, 0.0f};
     tShEvent     bend   = {eShControl, 0u, 0u, 129u, 0.75f};
     bool         quiet  = true;
@@ -120,7 +123,7 @@ static void test_switch(void) {
 
     // no fade, a floor
     how          = (tShSwitchHow){
-        false, 0.0f, 100u, 0u, -1
+        false, 0.0f, 100u, 100u, 0u, -1, 0u, false
     };
     block(&how, NULL, 0u);
     block(&how, NULL, 0u);
@@ -128,6 +131,40 @@ static void test_switch(void) {
     sh_switch_ask(&gSwitch, 9);
     block(&how, NULL, 0u);
     check((sh_switch_take(&gSwitch) == 9) && (gLeft[FRAMES - 1u] == 1.0f), "with Fade off it is asked for at once, at full level");
+}
+
+static void test_return(void) {
+    tShSwitchHow how = {true, 0.0f, 64u, 256u, 0u, -1, 1000u, false};
+    tShEvent     on38 = {eShNoteOn, 0u, 0u, 38u, 0.8f}, bar[2] = {{eShNoteOff, 10u, 0u, 38u, 0.0f}, {eShNoteOn, 10u, 0u, 40u, 0.8f}};
+
+    for (int turn = 0; turn < 2; turn++) {
+        how.newNotesOnly = turn == 1;
+        sh_switch_init(&gSwitch);
+        block(&how, &on38, 1u);
+        sh_switch_ask(&gSwitch, 1);
+
+        for (int i = 0; i < 3; i++) {
+            block(&how, NULL, 0u);
+        }
+
+        (void)sh_switch_take(&gSwitch);
+        sh_switch_finished(&gSwitch);
+        block(&how, NULL, 0u);
+        block(&how, NULL, 0u);
+
+        if (turn == 0) {
+            check(!gave(eShNoteOn, 38) && (gLeft[FRAMES - 1u] == 0.0f), "it waits, silent, for the beat");
+            how.returnFrames = 10u;
+            block(&how, bar, 2u);
+            check(gave(eShNoteOn, 40) && !gave(eShNoteOn, 38) && (sh_switch_notes(&gSwitch, eShNoteOn) == 1u) && (gSwitch.out[gSwitch.outCount - 1u].offset == 10u),
+                  "on the beat only what is held from there on, once");
+        } else {
+            check(!gave(eShNoteOn, 38), "with New, a held note stays out");
+            block(&how, bar, 2u);
+            check(gave(eShNoteOn, 40), "and the next one plays");
+            check(fabsf(gLeft[FRAMES - 1u] - 0.75f) < 0.02f, "coming up over its own length");
+        }
+    }
 }
 
 static void test_table(void) {
@@ -161,8 +198,46 @@ static void test_table(void) {
     free(b);
 }
 
+static void test_known(void) {
+    const tShKnown * slow = sh_known("/Library/Audio/Plug-Ins/VST3/Vavra.vst3");
+
+    check((slow != NULL) && (slow->kind == eShKnownSlow) && (slow->amount == 500), "a known plug-in is found by its file's name");
+    check((sh_known("/x/Maker/LegacyCell.vst3") != NULL) && (sh_known("LegacyCell") != NULL), "in any folder, or by the name alone");
+    check((sh_known("/x/VavraFX.vst3") == NULL) && (sh_known("/x/Kontakt 8.vst3") == NULL) && (sh_known("") == NULL), "and one like it is not taken for it");
+}
+
+static double grown(double perChange, double swing) {    // after 60 changes
+    tShGrow g;
+
+    sh_grow_clear(&g);
+
+    for (int i = 0; i < 60; i++) {
+        (void)sh_grow_change(&g, 1000.0 + (perChange * i) + (((i * 7) % 5) * swing));
+    }
+
+    return sh_grow_leaking(&g);
+}
+
+static void test_grow(void) {
+    tShGrow g;
+
+    check(fabs(grown(2.5, 0.0) - 75.0) < 0.01, "a steady leak is told, by how much");
+    check(grown(2.5, 200.0) > 0.0, "also where the programs differ in size");
+    check((grown(0.0, 200.0) == 0.0) && (grown(0.3, 0.0) == 0.0) && (grown(-3.0, 0.0) == 0.0), "a steady, slow or falling one is not a leak");
+    sh_grow_clear(&g);
+
+    for (int i = 0; i < 60; i++) {
+        (void)sh_grow_change(&g, (i < 25) ? 1000.0 : 3000.0);
+    }
+
+    check(sh_grow_leaking(&g) == 0.0, "nor is one large step");
+}
+
 int main(void) {
+    test_grow();
+    test_known();
     test_switch();
+    test_return();
     test_table();
     printf("%s\n", (gFailed == 0) ? "all passed" : "SOME FAILED");
     return (gFailed == 0) ? 0 : 1;

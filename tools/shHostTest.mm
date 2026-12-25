@@ -135,6 +135,65 @@ static std::string read_file(const char * path) {
     return std::string((const char *)data.bytes, data.length);
 }
 
+// A plug-in that has moved, and one that is not there: Docs/code-notes/shHost.md §8
+static int missing(const char * swapHost, const std::string &name, const std::string &state) {
+    int failed = 0;
+
+    for (int test = 0; test < 3; test++) {
+        const char * title[3] = {"moved: found in the plug-in folders and its sound put in", "missing: silent, and what the project held is given back as it was",
+                                 "missing effect: the sound goes by"};
+        tShTable *   table    = (tShTable *)calloc(1, sizeof(tShTable));
+        char         why[128] = "";
+        size_t       len = 0, size = 0;
+        uint32_t     n        = (uint32_t)state.size();
+        std::string  all((const char *)&n, 4);
+
+        all += state;
+        snprintf(table->path, sizeof(table->path), "/Nowhere/%s", (test == 0) ? name.c_str() : "Not A Plug-in.vst3");
+
+        for (int i = 0; i < 2; i++) {
+            sh_blob_copy(&table->program[i].state, all.data(), all.size());
+        }
+
+        uint8_t *    blob     = sh_table_write(table, &len);
+        std::string  outer((const char *)&len, 4);
+
+        outer.append((const char *)blob, len);
+        tShHost *    h        = sh_host_create(swapHost, test == 2, why, sizeof(why));
+        std::vector<float> in (BLOCK, 0.25f), left(BLOCK), right(BLOCK);
+        double       heard    = 0.0;
+
+        sh_host_start(h, RATE, BLOCK, false);
+        sh_host_set_state(h, (const uint8_t *)outer.data(), outer.size());
+
+        for (int b = 0; b < 300; b++) @autoreleasepool {
+            tShTime  time = {};
+            tShEvent note = {eShNoteOn, 0u, 0u, 48u, 0.8f};
+
+            time.tempo      = 120.0;
+            time.timeSigNum = time.timeSigDen = 4;
+            time.sample     = time.continuous = (int64_t)b * BLOCK;
+            sh_host_process(h, &time, &note, (b == 100) ? 1u : 0u, in.data(), in.data(), left.data(), right.data(), BLOCK);
+            heard           = (b >= 100) ? fmax(heard, fabs(left[BLOCK / 2])) : 0.0;
+            pump(0.004);
+        }
+
+        uint8_t *    back     = sh_host_get_state(h, &size);
+        bool         kept     = std::string((const char *)back, size).find(std::string((const char *)blob, len)) != std::string::npos;
+        bool         ok       = (test == 0) ? (heard > 0.001) : ((test == 1) ? ((heard == 0.0) && kept) : ((fabs(heard - 0.25) < 0.001) && kept));
+
+        printf("%s %s (%.3f)\n", ok ? "ok     " : "FAILED ", title[test], heard);
+        failed += ok ? 0 : 1;
+        sh_host_destroy(h);
+        sh_table_clear(table);
+        free(table);
+        free(blob);
+        free(back);
+    }
+
+    return failed;
+}
+
 int main(int argc, char ** argv) {
     char       why[128] = "";
     int        states   = argc - 4;
@@ -148,6 +207,13 @@ int main(int argc, char ** argv) {
     if (states < 1) {
         fprintf(stderr, "usage: shHostTest <SwapHost.vst3> <plug-in.vst3> <out folder> <component state>...\n");
         return 2;
+    }
+
+    if (getenv("MISSING") != nullptr) {
+        int failed = missing(argv[1], std::string(strrchr(argv[2], '/') + 1), read_file(argv[4]));
+
+        fflush(stdout);
+        _exit((failed == 0) ? 0 : 1);
     }
     snprintf(table->path, sizeof(table->path), "%s", argv[2]);
 
@@ -181,7 +247,50 @@ int main(int argc, char ** argv) {
     pthread_create(&thread, nullptr, play, nullptr);
     pump(4.0);
 
-    for (int round = 0; round < 2; round++) {
+    if (getenv("SOAK") != nullptr) {    // programs changed at any moment, notes and the window with them; then the rate
+        double   end   = seconds() + atof(getenv("SOAK"));
+        int      made  = 0;
+        uint32_t dice  = 12345u;
+        double   first = 0.0;
+
+        gWorst = 0.0;
+
+        while (seconds() < end) @autoreleasepool {
+            dice     = dice * 1664525u + 1013904223u;
+            gProgram = (int)((dice >> 8) % (uint32_t)states);
+            gHold    = (dice >> 20) & 1u;
+            pump(0.02 + (getenv("SOAK_FAST") ? 0.08 : 0.68) * (double)((dice >> 12) & 255u) / 255.0);
+            made++;
+
+            if (made == 20) {
+                first = megabytes();
+            }
+
+            if (((made % 15) == 0) && (getenv("SOAK_CLOSED") == nullptr)) {
+                sh_host_open_window(gOuter, "soak", [](void *) {
+                }, nullptr);
+            } else if ((made % 15) == 7) {
+                sh_host_close_window(gOuter);
+            }
+        }
+        sh_host_close_window(gOuter);
+        gHold = false;
+        printf("soak: %d changes, %.0f MB after 20, %.0f MB now, worst block %.1f ms\n", made, first, megabytes(), gWorst * 1000.0);
+        gStop = true;
+        pthread_join(thread, nullptr);
+
+        for (double rate : {44100.0, 96000.0, RATE}) {
+            sh_host_stop(gOuter);
+            printf("restarted at %.0f: %s\n", rate, sh_host_start(gOuter, rate, BLOCK, false) ? "yes" : "NO");
+            pump(1.0);
+        }
+
+        gStop = false;
+        pthread_create(&thread, nullptr, play, nullptr);
+        pump(3.0);
+    }
+
+    for (int round = 0; round < ((getenv("SOAK") != nullptr) ? 1 : 2); round++) {
         for (int i = 1; i <= states; i++) {
             int    to    = i % states;
             char   path[1024];
@@ -226,7 +335,10 @@ int main(int argc, char ** argv) {
     pthread_join(thread, nullptr);
     sh_host_destroy(gOuter);
     pump(0.3);
-    printf("taken down cleanly, %.0f MB\n", megabytes());
+    double    left  = megabytes();
+
+    pump(6.0);    // some free what they hold on a thread of their own
+    printf("taken down cleanly, %.0f MB, %.0f MB six seconds later\n", left, megabytes());
     fflush(stdout);
     _exit(0);
 }

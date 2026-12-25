@@ -52,12 +52,14 @@ bool sh_host_start(tShHost * h, double rate, uint32_t maxBlock, bool offline);  
 void sh_host_stop(tShHost * h);
 const char * sh_host_name(const tShHost * h);
 uint32_t sh_host_latency(tShHost * h);
-bool sh_host_set_state(tShHost * h, const uint8_t * data, size_t len);                       // notes §2
-uint8_t * sh_host_get_state(tShHost * h, size_t * len);                                      // the caller frees
-void sh_host_tick(tShHost * h);                                                              // what it says while it plays, to its window
+bool sh_host_set_state(tShHost * h, const uint8_t * data, size_t len); // notes §2
+uint8_t * sh_host_get_state(tShHost * h, size_t * len);                // the caller frees
+bool sh_host_find(const char * bundle, char * out, size_t len);        // there, or one of its name in the plug-in folders. notes §8
+void sh_host_tick(tShHost * h);                                        // what it says while it plays, to its window
 bool sh_host_take_latency_change(tShHost * h);
 
 // notes §3: its window, over the host's; closed when it is shut by hand, from inside the closing: close_window is to follow
+void sh_host_title(tShHost * h, const char * title);    // its window's, if it is open
 bool sh_host_open_window(tShHost * h, const char * title, void (*closed)(void * user), void * user);
 void sh_host_close_window(tShHost * h);
 bool sh_host_window_open(const tShHost * h);

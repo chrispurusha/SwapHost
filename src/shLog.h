@@ -34,6 +34,9 @@ typedef enum {
     eShLogDown,          // the fade out begins
     eShLogSwap,          // b notes released, the state is asked for
     eShLogIn,            // a program's state is in, after seconds
+    eShLogRefused,       // the plug-in would not take a program's state
+    eShLogCare,          // it is one known to need care: a its tShKnownKind, b its amount
+    eShLogGrown,         // it may leak: a MB over b changes
     eShLogUp,            // b notes sent again, seconds since it was asked for
     eShLogStored,        // b kilobytes
     eShLogCleared,
@@ -56,6 +59,8 @@ typedef struct {
 
 typedef struct {
     atomic_bool      on;
+    atomic_bool      filed;      // written to a file as well
+    uint64_t         written;    // ... up to here
     _Atomic uint64_t count;
     _Atomic uint64_t from;       // cleared up to here
     struct {
@@ -70,7 +75,8 @@ typedef struct {
 void sh_log(tShLog * log, tShLogKind kind, int a, int b, double seconds);
 void sh_log_clear(tShLog * log);
 uint32_t sh_log_count(tShLog * log);
-bool sh_log_line(tShLog * log, uint32_t back, tShLogLine * out);   // back: 0 the newest
+void sh_log_to_file(tShLog * log);                               // often, from one thread: what is new since
+bool sh_log_line(tShLog * log, uint32_t back, tShLogLine * out); // back: 0 the newest
 void sh_log_text(const tShLogLine * line, char * out, size_t len);
 
 #endif

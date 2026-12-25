@@ -30,6 +30,7 @@
 #include "synthlibPanelView.h"
 #include "synthlibPanelUi.h"
 #include "synthlibNameField.h"
+#include "synthlibUndo.h"
 #include "buttonPress.h"
 #include "contextMenu.h"
 #include "alertDialog.h"
@@ -40,12 +41,14 @@
 #define STRIP_H         (44.0)
 #define TABS_TOP        (STRIP_TOP + STRIP_H + 8.0)
 #define TAB_H           (18.0)
-#define GRID_TOP        (TABS_TOP + TAB_H + 6.0)
+#define GRID_TOP        (TABS_TOP + TAB_H + 10.0)
 #define GRID_ROWS       (8)
 #define GRID_COLUMNS    (4)
 #define CELL_H          (22.0)
 #define GRID_H          (GRID_ROWS * CELL_H)
-#define CELL_W          ((CANVAS_W - (2.0 * MARGIN)) / GRID_COLUMNS)
+#define CELL_GAP        (4.0)
+#define CELL_W          ((CANVAS_W - (2.0 * MARGIN) - ((GRID_COLUMNS - 1) * CELL_GAP)) / GRID_COLUMNS)
+#define BUTTON_TEXT     (12.0)
 #define PER_PAGE        (GRID_ROWS * GRID_COLUMNS)
 #define PAGES           (SH_PROGRAMS / PER_PAGE)
 #define LOG_PAGE        (PAGES)
@@ -104,6 +107,11 @@ static void action_store(int index) {
     sh_engine_store(sh_plugin_engine(gFor), gProgram);
 }
 
+static void action_edit(int index) {
+    (void)index;
+    sh_engine_edit(sh_plugin_engine(gFor), gProgram);
+}
+
 static void action_rename(int index) {
     (void)index;
     gNaming = gProgram;
@@ -116,11 +124,15 @@ static void action_clear(int index) {
 }
 
 static void program_menu(void * inst, int program, tCoord at) {
-    static tMenuItem items[4];
+    static tMenuItem items[5];
     int              n = 0;
 
     gFor       = inst;
     gProgram   = program;
+
+    if (sh_engine_used(sh_plugin_engine(inst), program)) {
+        items[n++] = (tMenuItem){"Edit...", ITEM, action_edit, 0, NULL, 0, 0.0, NULL};
+    }
     items[n++] = (tMenuItem){"Store Here", ITEM, action_store, 0, NULL, 0, 0.0, NULL};
 
     if (sh_engine_used(sh_plugin_engine(inst), program)) {
@@ -153,7 +165,11 @@ static tRectangle log_button(int i) {
 }
 
 static tRectangle cell_rect(int i) {       // down each column
-    return (tRectangle){{MARGIN + ((i / GRID_ROWS) * CELL_W), GRID_TOP + ((i % GRID_ROWS) * CELL_H)}, {CELL_W - 4.0, CELL_H - 3.0}};
+    return (tRectangle){{MARGIN + ((i / GRID_ROWS) * (CELL_W + CELL_GAP)), GRID_TOP + ((i % GRID_ROWS) * CELL_H)}, {CELL_W, CELL_H - 3.0}};
+}
+
+static tRectangle edit_rect(tRectangle cell) {    // the icon that opens the plug-in's window on a program
+    return (tRectangle){{cell.coord.x + cell.size.w - 22.0, cell.coord.y}, {22.0, cell.size.h}};
 }
 
 static bool inside(tRectangle r, tCoord at) {
@@ -177,12 +193,19 @@ static void say(double x, double y, double h, tRgb colour, const char * text) {
     render_text(mainArea, (tRectangle){{x, y}, {BLANK_SIZE, h}}, text);
 }
 
-static void draw_strip(tShEngine * e) {
+static void button(tRectangle r, const char * text, tRgb colour, tRgb textColour) {
+    draw_button(mainArea, r, "", colour);
+    say(r.coord.x + DRAW_BUTTON_MARGIN + ((r.size.w - get_text_width(text, BUTTON_TEXT, eNoCache)) / 2.0),
+        r.coord.y + DRAW_BUTTON_MARGIN + ((r.size.h - BUTTON_TEXT) / 2.0), BUTTON_TEXT, textColour, text);
+}
+
+static void draw_strip(tShEngine * e, double settle) {
     const char * name     = sh_engine_plugin(e);
     const char * problem  = sh_engine_problem(e);
-    double       last     = sh_engine_last_seconds(e);
-    char         line[200];
+    double       last     = sh_engine_last_seconds(e), whole = sh_engine_whole_seconds(e, sh_engine_current(e));
+    char         line[200], care[160];
 
+    sh_engine_warning(e, settle, care, sizeof(care));
     synthlib_panel_ui_draw_card((tRectangle){{MARGIN, STRIP_TOP}, {CANVAS_W - (2.0 * MARGIN), STRIP_H}}, NULL, COLOUR_PLUGIN);
     say(MARGIN + 10.0, STRIP_TOP + 8.0, 14.0, COLOUR_PLUGIN, (name[0] != '\0') ? name : "No plug-in chosen");
 
@@ -190,15 +213,33 @@ static void draw_strip(tShEngine * e) {
         snprintf(line, sizeof(line), "%s", problem);
     } else if (sh_engine_switching(e)) {
         snprintf(line, sizeof(line), "Switching...");
+    } else if (care[0] != '\0') {
+        snprintf(line, sizeof(line), "%s", care);
+    } else if (whole > 0.0) {
+        snprintf(line, sizeof(line), "Program %d: in after %.0f ms, sounding again after %.0f ms", sh_engine_current(e) + 1, last * 1000.0, whole * 1000.0);
     } else if (last > 0.0) {
         snprintf(line, sizeof(line), "Program %d, in after %.0f ms", sh_engine_current(e) + 1, last * 1000.0);
     } else {
         snprintf(line, sizeof(line), "Program %d", sh_engine_current(e) + 1);
     }
-    say(MARGIN + 10.0, STRIP_TOP + 27.0, 11.0, (problem[0] != '\0') ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_GREY_7, line);
-    synthlib_panel_ui_fitted_button(strip_button(0), "Store", COLOUR_NOW, (tRgb)RGB_BLACK);
-    synthlib_panel_ui_fitted_button(strip_button(1), sh_engine_window_open(e) ? "Close Window" : "Open Window", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
-    synthlib_panel_ui_fitted_button(strip_button(2), "Choose Plug-in", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
+    say(MARGIN + 10.0, STRIP_TOP + 27.0, 11.0, ((problem[0] != '\0') || ((care[0] != '\0') && !sh_engine_switching(e))) ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_GREY_7, line);
+    button(strip_button(0), "Store", COLOUR_NOW, (tRgb)RGB_BLACK);
+    button(strip_button(1), sh_engine_window_open(e) ? "Close Window" : "Open Window", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
+    button(strip_button(2), "Choose Plug-in", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
+}
+
+static void draw_edit(tRectangle cell, bool open, tRgb colour) {    // a small window, filled while it is open
+    tRectangle r = edit_rect(cell);
+    double     x = r.coord.x + 5.0, y = r.coord.y + 4.5, w = 13.0, h = 10.0;
+
+    set_rgb_colour(colour);
+    render_rectangle(mainArea, (tRectangle){{x, y}, {w, open ? h : 3.0}});
+
+    if (!open) {
+        render_rectangle(mainArea, (tRectangle){{x, y}, {1.0, h}});
+        render_rectangle(mainArea, (tRectangle){{x + w - 1.0, y}, {1.0, h}});
+        render_rectangle(mainArea, (tRectangle){{x, y + h - 1.0}, {w, 1.0}});
+    }
 }
 
 static void draw_programs(tShEngine * e) {
@@ -217,7 +258,20 @@ static void draw_programs(tShEngine * e) {
         if (program == gNaming) {
             synthlib_name_field_draw(&gName, mainArea, r.coord.x + 34.0, r.coord.y + 3.0, 13.0, "MMMMMMMMMMMMMM", sh_engine_name(e, program));
         } else if (used) {
-            render_clip_begin(r);
+            tRectangle words = r;
+
+            words.size.w -= 24.0;
+
+            if (sh_engine_whole_seconds(e, program) > 0.0) {    // its last change: shEngine notes §7
+                double wide;
+
+                snprintf(text, sizeof(text), "%.0f ms", sh_engine_whole_seconds(e, program) * 1000.0);
+                wide          = get_text_width(text, 10.0, eNoCache);
+                words.size.w -= wide + 6.0;
+                say(r.coord.x + r.size.w - 26.0 - wide, r.coord.y + 5.0, 10.0, now ? (tRgb)RGB_BLACK : (tRgb)RGB_GREY_7, text);
+            }
+            draw_edit(r, now && sh_engine_window_open(e), now ? (tRgb)RGB_BLACK : (tRgb)RGB_GREY_7);
+            render_clip_begin(words);
             say(r.coord.x + 34.0, r.coord.y + 4.0, 11.0, now ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE, sh_engine_name(e, program));
             render_clip_end();
         }
@@ -247,7 +301,7 @@ static void draw_log(tShEngine * e) {
 
         if (sh_log_line(log, back, &line)) {
             sh_log_text(&line, text, sizeof(text));
-            say(MARGIN + 8.0, y + 2.0, 10.5, (line.kind == eShLogLate) || (line.kind == eShLogNotLoaded) ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_WHITE, text);
+            say(MARGIN + 8.0, y + 2.0, 10.5, (line.kind == eShLogLate) || (line.kind == eShLogNotLoaded) || (line.kind == eShLogRefused) || (line.kind == eShLogCare) || (line.kind == eShLogGrown) ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_WHITE, text);
         }
     }
 
@@ -263,13 +317,13 @@ static void panel_top(void * user) {
     tShEngine * e = sh_plugin_engine(user);
     char        text[24];
 
-    draw_strip(e);
+    draw_strip(e, sh_plugin_settle(user));
 
     for (int page = 0; page <= PAGES; page++) {
         bool holds = (page < PAGES) && ((sh_engine_current(e) / PER_PAGE) == page);
 
         snprintf(text, sizeof(text), "%d-%d", (page * PER_PAGE) + 1, (page + 1) * PER_PAGE);
-        synthlib_panel_ui_fitted_button(tab_rect(page), (page == LOG_PAGE) ? "Log" : text,
+        button(tab_rect(page), (page == LOG_PAGE) ? "Log" : text,
                                         (page == gPage) ? (tRgb)RGB_GREY_7 : (holds ? synthlib_button_off_colour(COLOUR_NOW) : (tRgb)RGB_GREY_3),
                                         (page == gPage) ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
     }
@@ -277,8 +331,8 @@ static void panel_top(void * user) {
     if (gPage == LOG_PAGE) {
         bool on = atomic_load(&sh_engine_log(e)->on);
 
-        synthlib_panel_ui_fitted_button(log_button(1), on ? "ON" : "OFF", on ? COLOUR_NOW : synthlib_button_off_colour(COLOUR_NOW), on ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
-        synthlib_panel_ui_fitted_button(log_button(0), "Clear", (tRgb)RGB_GREY_5, (tRgb)RGB_BLACK);
+        button(log_button(1), on ? "ON" : "OFF", on ? COLOUR_NOW : synthlib_button_off_colour(COLOUR_NOW), on ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
+        button(log_button(0), "Clear", (tRgb)RGB_GREY_5, (tRgb)RGB_BLACK);
         draw_log(e);
     } else {
         draw_programs(e);
@@ -338,7 +392,17 @@ static bool panel_press(void * user, tCoord at) {
         return false;
     }
 
-    if (sh_engine_used(e, program)) {
+    if (sh_engine_used(e, program) && inside(edit_rect(cell_rect(program % PER_PAGE)), at)) {
+        bool shut = (program == sh_engine_current(e)) && sh_engine_window_open(e);
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (shut) {
+                (void)sh_engine_window(e, false);
+            } else {
+                sh_engine_edit(e, program);
+            }
+        });
+    } else if (sh_engine_used(e, program)) {
         go_to(user, program);
     } else {
         program_menu(user, program, at);
@@ -381,7 +445,9 @@ static void panel_scroll(void * user, double x, double y, double dy) {
 
 // ---- The settings below -----------------------------------------------------------------------------------------
 
-static const char * kOnOffName[] = {"OFF", "ON"};
+static const char * kOnOffName[]  = {"OFF", "ON"};
+static const char * kLengthName[] = {"TIME", "1/32", "1/16", "1/8", "1/4", "1/2", "BAR"};
+static const char * kReturnName[] = {"NOW", "BEAT", "BAR", "NEW"};
 
 #define DIAL(id, label, steps, low, by)    {id, label, eSynthLibControlDial, steps, low, by, NULL, NULL, {0, 0, 0}}
 #define SWITCH(id, label)                  {id, label, eSynthLibControlToggle, 1, 0.0, 1.0, NULL, kOnOffName, {0, 0, 0}}
@@ -391,20 +457,23 @@ static const tSynthLibControl kSwitchControls[] = {
     SWITCH(kFade,     "Fade"),
     DIAL(kFadeLevel,  "Level",  120, FADE_OFF_DB, 0.5),
     DIAL(kFadeTime,   "Time",   100, 0.0, 5.0),
+    {kDown, "Down", eSynthLibControlChoice, 6, 0.0, 1.0, NULL, kLengthName, {0, 0, 0}},
+    {kUp, "Up", eSynthLibControlChoice, 6, 0.0, 1.0, NULL, kLengthName, {0, 0, 0}},
     DIAL(kSettle,     "Settle", 200, 0.0, 10.0),
     SWITCH(kWarm,     "Warm-up"),
     DIAL(kWarmNote,   "Note",   127, 0.0, 1.0),
     SWITCH(kPause,    "Pause"),
+    {kReturn, "Return", eSynthLibControlChoice, 3, 0.0, 1.0, NULL, kReturnName, {0, 0, 0}},
 };
 static const tSynthLibControl kTableControls[]  = {
-    SWITCH(kKeepEdits, "Keep Edits"),
+    SWITCH(kKeepEdits, "Keep"),
 };
 static const tSynthLibControl kOutputControls[] = {
     DIAL(kOutput, "Output", 72, -24.0, 0.5),
 };
 static const tSynthLibSection kSections[]       = {
     {"SWITCHING", {0.45, 0.72, 0.90}, kSwitchControls, COUNT(kSwitchControls), false, {0, 0, 0}, NULL},
-    {"PROGRAMS",  {0.92, 0.58, 0.35}, kTableControls,  COUNT(kTableControls),  false, {0, 0, 0}, NULL},
+    {"EDITS",     {0.92, 0.58, 0.35}, kTableControls,  COUNT(kTableControls),  false, {0, 0, 0}, NULL},
     {"OUTPUT",    RGB_SECTION_OUTPUT, kOutputControls, COUNT(kOutputControls), false, {0, 0, 0}, NULL},
 };
 static const tSynthLibPage    kPage             = {"", kSections, COUNT(kSections)};
@@ -425,6 +494,10 @@ static bool panel_lit(void * user, uint32_t id, const double * values) {
             return (values[kFade] >= 0.5) && (values[kWarm] < 0.5);    // a warm-up note is never heard
 
         case kFadeTime:
+            return ((values[kFade] >= 0.5) || (values[kWarm] >= 0.5)) && ((values[kDown] < 0.05) || (values[kUp] < 0.05));
+
+        case kDown:
+        case kUp:
             return (values[kFade] >= 0.5) || (values[kWarm] >= 0.5);
 
         case kWarmNote:
@@ -444,7 +517,8 @@ static void action_start(int index) {
                "store it there. Do the same for each sound.\n\n"
                "A program change from the host, or a click here, puts that sound in. In Ableton Live, set the clip's Pgm to the "
                "number shown here.\n\n"
-               "Right-click a program to store over it, name it or clear it. Everything is saved in the host's project.");
+               "The small window at the right of a program opens the plug-in on it: what you change there is kept in that program when you "
+               "close it.\n\nRight-click a program to store over it, name it or clear it. Everything is saved in the host's project.");
 }
 
 static void action_switching(int index) {
@@ -454,6 +528,10 @@ static void action_switching(int index) {
                "sound.\n\n"
                "Settle waits for samples still loading: raise it if the first notes sound thin. Warm-up plays Note, unheard, while it "
                "settles, for a plug-in that only loads what is played.\n\n"
+               "Down and Up are how long each fade lasts: Time, or a note length at the host's tempo. A long Down holds up the "
+               "change itself; a long Up brings the new sound in gently.\n\n"
+               "Return says when they do: Now suits a plug-in that follows the host's position, as a pattern player does. Beat and Bar wait "
+               "in silence for the next one, and New leaves held notes out until the next is played.\n\n"
                "Pause stops the plug-in while it changes: only for one that clicks or crashes without it.");
 }
 
@@ -530,5 +608,6 @@ static const tSynthLibPanel   gPanel     = {
 
 void * sh_panel_create_view(const tSynthLibPluginDesc * desc, void * inst, double width, double height) {
     (void)desc;
+    synthlib_undo_attach(inst, NULL, NULL);    // notes §2: dials only
     return synthlib_panel_view_create(&gPanel, inst, width, height);
 }

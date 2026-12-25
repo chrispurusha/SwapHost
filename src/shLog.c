@@ -21,13 +21,16 @@
 #include <math.h>
 #include <stdio.h>
 #include <time.h>
+#include <unistd.h>
 
+#include "shKnown.h"
 #include "shLog.h"
+#include "synthlibLog.h"
 
 void sh_log(tShLog * log, tShLogKind kind, int a, int b, double seconds) {
     struct timespec now;
 
-    if (!atomic_load(&log->on)) {
+    if (!atomic_load(&log->on) && !atomic_load(&log->filed)) {
         return;
     }
     clock_gettime(CLOCK_REALTIME, &now);
@@ -88,6 +91,20 @@ void sh_log_text(const tShLogLine * line, char * out, size_t len) {
             break;
         case eShLogIn:        snprintf(what, sizeof(what), "Program %d in, %.0f ms", a + 1, ms);
             break;
+        case eShLogRefused:   snprintf(what, sizeof(what), "The plug-in did not take the sound of program %d", a + 1);
+            break;
+        case eShLogGrown:     snprintf(what, sizeof(what), "The host's memory grew by %d MB over %d changes: this plug-in may leak", a, b);
+            break;
+        case eShLogCare:
+
+            if (a == eShKnownSlow) {
+                snprintf(what, sizeof(what), "Known: this plug-in needs Settle at %d ms or more", b);
+            } else if (a == eShKnownKeeps) {
+                snprintf(what, sizeof(what), "Known: this plug-in keeps about %d MB more at every change", b);
+            } else {
+                snprintf(what, sizeof(what), (a == eShKnownNo) ? "Known: this plug-in cannot be switched" : "Known: this plug-in has not been checked, so listen first");
+            }
+            break;
         case eShLogUp:        snprintf(what, sizeof(what), "%d held %s sent again, %.0f ms after it was asked", b, (b == 1) ? "note" : "notes", ms);
             break;
         case eShLogStored:    snprintf(what, sizeof(what), "Stored as program %d: %d KB, %.0f ms", a + 1, b, ms);
@@ -110,4 +127,29 @@ void sh_log_text(const tShLogLine * line, char * out, size_t len) {
             break;
     }
     snprintf(out, len, "%02d:%02d:%02d.%03d   %s", local.tm_hour, local.tm_min, local.tm_sec, (int)(fmod(line->at, 1.0) * 1000.0), what);
+}
+
+void sh_log_to_file(tShLog * log) {
+    uint64_t   count = atomic_load(&log->count);
+    tShLogLine line;
+    char       text[200];
+
+    if (!atomic_load(&log->filed)) {
+        log->written = count;
+    }
+    atomic_store(&log->filed, access("/tmp/swaphost-log", F_OK) == 0);
+
+    while (log->written < count) {
+        log->written++;
+
+        uint32_t i = (uint32_t)(log->written % SH_LOG_LINES);
+
+        if (atomic_load(&log->line[i].number) == log->written) {
+            line = (tShLogLine){
+                log->written, log->line[i].at, (tShLogKind)log->line[i].kind, log->line[i].a, log->line[i].b, log->line[i].seconds
+            };
+            sh_log_text(&line, text, sizeof(text));
+            synthlib_log_line("%p %s", (void *)log, text);
+        }
+    }
 }

@@ -19,6 +19,7 @@
 // Notes: Docs/code-notes/shEngine.md - "// notes §k" refers there.
 
 #import <Foundation/Foundation.h>
+#include <mach/mach.h>
 #include <math.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -30,10 +31,14 @@
 #include <unistd.h>
 
 #include "shEngine.h"
+#include "shGrow.h"
+#include "shKnown.h"
 
 #define TICK_NS          (5 * NSEC_PER_MSEC)
 #define IDLE_SECONDS     (0.25)     // no block for this long: the host is not running us
 #define OFFLINE_SECONDS  (20.0)     // the longest a render waits for a switch
+#define LONG_SECONDS     (0.03)     // a state slower than this lets the others ask first. notes §6
+#define ROOM_SECONDS     (0.02)     // ... for this long
 
 struct tShEngine {
     bool              effect;
@@ -52,16 +57,27 @@ struct tShEngine {
     _Atomic int       target;       // where it is going: a host may say the same program again. notes §2
     bool              keepEdits;
     bool              shut;         // its window, by hand
+    bool              opens;        // ... to be opened once the program asked for is in
     bool              touched;      // its window has been open since the program went in
     char              problem[128];
+    int               refused;      // the program whose state it would not take, -1 none
 
     tShSwitch         swap;
     _Atomic double    lastBlock;
     _Atomic double    lastSeconds;
+    tShGrow           grow;                // the host's memory at each change. shGrow notes §1
+    bool              seen[SH_PROGRAMS];   // has been in since the plug-in was loaded
+    _Atomic double    whole[SH_PROGRAMS];  // seconds from being asked for to sounding again, last time. notes §7
     dispatch_source_t timer;
     _Atomic double    askedAt;
+    int               waiting;      // the program to put in once it is this one's turn, -1 none. notes §6
+    double            waitsFrom;
+    double            cost[SH_PROGRAMS];   // seconds each took last time, 0 not known
+    tShEngine *       nextWaiting;
     tShLog            log;
 };
+
+static tShEngine * gWaiting = NULL;    // every instance with a program to put in: main thread
 
 static double now_seconds(void) {
     return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
@@ -89,8 +105,14 @@ static void set_host(tShEngine * e, tShHost * host) {
 
 static bool start_host(tShEngine * e, const char * bundle) {
     char      why[128] = "";
+    char      found[SH_PATH_MAX];
     double    start    = now_seconds();
-    tShHost * host     = sh_host_create(bundle, e->effect, why, sizeof(why));
+    bool      there    = sh_host_find(bundle, found, sizeof(found));
+    tShHost * host     = there ? sh_host_create(found, e->effect, why, sizeof(why)) : NULL;
+
+    if (!there) {
+        snprintf(why, sizeof(why), "It is not installed. Its programs are kept.");
+    }
 
     if ((host != NULL) && (e->maxBlock > 0u) && !sh_host_start(host, e->rate, e->maxBlock, e->offline)) {
         snprintf(why, sizeof(why), "It would not run at this sample rate.");
@@ -99,28 +121,63 @@ static bool start_host(tShEngine * e, const char * bundle) {
     }
     snprintf(e->problem, sizeof(e->problem), "%s", why);
     sh_log(&e->log, (host != NULL) ? eShLogLoaded : eShLogNotLoaded, 0, 0, now_seconds() - start);
+    e->refused = -1;
+    sh_grow_clear(&e->grow);
+    memset(e->seen, 0, sizeof(e->seen));
+    const tShKnown * known = sh_known(bundle);
+
+    if ((host != NULL) && (known != NULL)) {
+        sh_log(&e->log, eShLogCare, (int)known->kind, known->amount, 0.0);
+    }
     set_host(e, host);
     return host != NULL;
 }
 
 // What a program sounds as, into the plug-in. notes §2
-static void put_in(tShEngine * e, const tShBlob * state) {
-    double start = now_seconds();
-    bool   pause = atomic_load(&e->pause);
+static double host_megabytes(void) {
+    task_vm_info_data_t    info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+
+    return (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) ? (double)info.phys_footprint / 1048576.0 : 0.0;
+}
+
+static void watch_memory(tShEngine * e, int program) {
+    if (e->seen[program] && sh_grow_change(&e->grow, host_megabytes()) && (sh_grow_leaking(&e->grow) > 0.0)) {
+        sh_log(&e->log, eShLogGrown, (int)sh_grow_leaking(&e->grow), SH_GROW_CHANGES * SH_GROW_RISES, 0.0);
+    }
+    e->seen[program] = true;
+}
+
+static void put_in(tShEngine * e, int program, const tShBlob * state) {
+    double   start   = now_seconds();
+    bool     pause   = atomic_load(&e->pause);
 
     if ((e->host == NULL) || (state->data == NULL)) {
         return;
     }
+    uint32_t latency = sh_host_latency(e->host);
+
+    watch_memory(e, program);
+    start            = now_seconds();
 
     if (pause) {
         os_unfair_lock_lock(&e->lock);
     }
-    sh_host_set_state(e->host, state->data, state->len);
+    bool     took    = sh_host_set_state(e->host, state->data, state->len);
 
     if (pause) {
         os_unfair_lock_unlock(&e->lock);
     }
     atomic_store(&e->lastSeconds, now_seconds() - start);
+    e->refused = took ? -1 : program;
+
+    if (!took) {
+        sh_log(&e->log, eShLogRefused, program, 0, 0.0);
+    }
+
+    if (sh_host_latency(e->host) != latency) {    // not every plug-in says so itself
+        e->tell.latencyChanged(e->tell.user);
+    }
 }
 
 static bool take_state(tShEngine * e, tShBlob * to) {
@@ -145,23 +202,87 @@ static void keep_edits(tShEngine * e) {
     }
 }
 
+static void window_title(tShEngine * e, char * out, size_t len) {    // the plug-in, and the program being edited
+    int program = atomic_load(&e->current);
+
+    snprintf(out, len, "%s - %d %s", sh_host_name(e->host), program + 1, e->table.program[program].name);
+}
+
 static void change_program(tShEngine * e, int program) {
     if (!atomic_load(&e->used[program])) {   // cleared since it was asked for
         atomic_store(&e->target, atomic_load(&e->current));
         return;
     }
     keep_edits(e);
-    put_in(e, &e->table.program[program].state);
+    put_in(e, program, &e->table.program[program].state);
+    e->cost[program] = atomic_load(&e->lastSeconds);
     atomic_store(&e->current, program);
     sh_log(&e->log, eShLogIn, program, 0, atomic_load(&e->lastSeconds));
     e->touched = (e->host != NULL) && sh_host_window_open(e->host);
+
+    if (e->touched) {
+        char title[256];
+
+        window_title(e, title, sizeof(title));
+        sh_host_title(e->host, title);
+    }
     e->tell.programChanged(e->tell.user, program);
 }
 
 static void window_closed(tShEngine * e);
 
+// ---- Whose turn it is. notes §6 ---------------------------------------------------------------------------------
+
+static double cost_of(const tShEngine * e) {
+    double known = e->cost[e->waiting];
+
+    return (known > 0.0) ? known : atomic_load(&e->lastSeconds);
+}
+
+static void stop_waiting(tShEngine * e) {
+    for (tShEngine ** at = &gWaiting; *at != NULL; at = &(*at)->nextWaiting) {
+        if (*at == e) {
+            *at        = e->nextWaiting;
+            e->waiting = -1;
+            return;
+        }
+    }
+}
+
+static void start_waiting(tShEngine * e, int program) {
+    stop_waiting(e);
+    e->waiting     = program;
+    e->waitsFrom   = now_seconds();
+    e->nextWaiting = gWaiting;
+    gWaiting       = e;
+}
+
+static bool my_turn(const tShEngine * e) {
+    double cost = cost_of(e);
+
+    if (e->offline) {    // nothing else may be running
+        return true;
+    }
+
+    if ((cost > LONG_SECONDS) && ((now_seconds() - e->waitsFrom) < ROOM_SECONDS)) {
+        return false;
+    }
+
+    for (const tShEngine * o = gWaiting; o != NULL; o = o->nextWaiting) {
+        double theirs = cost_of(o);
+
+        if ((o != e) && !o->offline && ((theirs < cost) || ((theirs == cost) && (o->waitsFrom < e->waitsFrom)))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static void service(tShEngine * e) {
     int program = sh_switch_take(&e->swap);
+
+    sh_log_to_file(&e->log);
 
     if (e->shut) {
         e->shut = false;
@@ -169,10 +290,23 @@ static void service(tShEngine * e) {
     }
 
     if (program >= 0) {
-        change_program(e, program);
-        sh_switch_finished(&e->swap);
+        start_waiting(e, program);
+    }
+
+    if (e->waiting >= 0) {
+        if (my_turn(e)) {
+            program = e->waiting;
+            stop_waiting(e);
+            change_program(e, program);
+            sh_switch_finished(&e->swap);
+        }
     } else if (((now_seconds() - atomic_load(&e->lastBlock)) > IDLE_SECONDS) && (atomic_load(&e->swap.asked) >= 0)) {   // nothing is playing
         change_program(e, atomic_exchange(&e->swap.asked, -1));
+    }
+
+    if (e->opens && !sh_switch_busy(&e->swap)) {
+        e->opens = false;
+        (void)sh_engine_window(e, true);
     }
 
     if (e->host != NULL) {
@@ -194,6 +328,8 @@ tShEngine * sh_engine_create(bool effect, const tShTell * tell) {
     e->tell      = *tell;
     e->lock      = OS_UNFAIR_LOCK_INIT;
     e->keepEdits = true;
+    e->waiting   = -1;
+    e->refused   = -1;
     pthread_mutex_init(&e->tableLock, NULL);
     sh_switch_init(&e->swap);
     e->timer     = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -206,6 +342,7 @@ tShEngine * sh_engine_create(bool effect, const tShTell * tell) {
 }
 
 static void finish(tShEngine * e) {
+    stop_waiting(e);
     sh_host_destroy(e->host);
     sh_table_clear(&e->table);
     pthread_mutex_destroy(&e->tableLock);
@@ -226,15 +363,29 @@ static void refresh_used(tShEngine * e) {
     }
 }
 
+static bool same_plugin(const char * a, const char * b) {    // by its file's name
+    const char * nameA = strrchr(a, '/'), * nameB = strrchr(b, '/');
+
+    return strcmp((nameA != NULL) ? nameA : a, (nameB != NULL) ? nameB : b) == 0;
+}
+
 bool sh_engine_load(tShEngine * e, const char * bundle) {
     char path[SH_PATH_MAX];
 
     snprintf(path, sizeof(path), "%s", bundle);
     pthread_mutex_lock(&e->tableLock);
 
-    if (strcmp(path, e->table.path) != 0) {
+    if (same_plugin(path, e->table.path)) {    // the same one from another folder keeps its programs. shHost notes §8
+        snprintf(e->table.path, sizeof(e->table.path), "%s", path);
+    } else {
         sh_table_clear(&e->table);
         snprintf(e->table.path, sizeof(e->table.path), "%s", path);
+
+        for (int i = 0; i < SH_PROGRAMS; i++) {
+            atomic_store(&e->whole[i], 0.0);
+            e->cost[i] = 0.0;
+        }
+
         atomic_store(&e->current, 0);
         atomic_store(&e->target, 0);
         refresh_used(e);
@@ -245,7 +396,7 @@ bool sh_engine_load(tShEngine * e, const char * bundle) {
     if (!start_host(e, path)) {
         return false;
     }
-    put_in(e, &e->table.program[atomic_load(&e->current)].state);
+    put_in(e, atomic_load(&e->current), &e->table.program[atomic_load(&e->current)].state);
     return true;
 }
 
@@ -353,6 +504,10 @@ double sh_engine_last_seconds(tShEngine * e) {
     return atomic_load(&e->lastSeconds);
 }
 
+double sh_engine_whole_seconds(tShEngine * e, int program) {
+    return atomic_load(&e->whole[program]);
+}
+
 const char * sh_engine_name(tShEngine * e, int program) {
     return e->table.program[program].name;
 }
@@ -371,6 +526,24 @@ const char * sh_engine_plugin(tShEngine * e) {
 
 const char * sh_engine_problem(tShEngine * e) {
     return e->problem;
+}
+
+void sh_engine_warning(tShEngine * e, double settleSeconds, char * out, size_t len) {
+    const tShKnown * known = (e->host != NULL) ? sh_known(e->table.path) : NULL;
+
+    out[0] = '\0';
+
+    if ((known != NULL) && (known->kind == eShKnownNo)) {
+        snprintf(out, len, "Not compatible: %s.", known->why);
+    } else if (e->refused >= 0) {
+        snprintf(out, len, "It did not take the sound of program %d. It may not be compatible.", e->refused + 1);
+    } else if ((known != NULL) && (known->kind == eShKnownSlow) && ((settleSeconds * 1000.0) < (known->amount - 0.5))) {
+        snprintf(out, len, "This plug-in changes slowly: set Settle to %d ms or more.", known->amount);
+    } else if (sh_grow_leaking(&e->grow) > 0.0) {
+        snprintf(out, len, "Memory grew by %.0f MB over %d changes. This plug-in may be leaking.", sh_grow_leaking(&e->grow), SH_GROW_CHANGES * SH_GROW_RISES);
+    } else if ((known != NULL) && (known->kind == eShKnownKeeps)) {
+        snprintf(out, len, "This plug-in keeps about %d MB more at every change.", known->amount);
+    }
 }
 
 static void window_shut(void * user) {    // by hand: service() does the rest, once the window has finished with it
@@ -401,7 +574,7 @@ bool sh_engine_window(tShEngine * e, bool open) {
         }
         return true;
     }
-    snprintf(title, sizeof(title), "%s", sh_host_name(e->host));
+    window_title(e, title, sizeof(title));
 
     if (!sh_host_open_window(e->host, title, window_shut, e)) {
         return false;
@@ -409,6 +582,11 @@ bool sh_engine_window(tShEngine * e, bool open) {
     e->touched = true;
     sh_log(&e->log, eShLogWindow, 1, 0, 0.0);
     return true;
+}
+
+void sh_engine_edit(tShEngine * e, int program) {
+    (void)sh_engine_ask(e, program);
+    e->opens = true;
 }
 
 bool sh_engine_window_open(tShEngine * e) {
@@ -467,9 +645,9 @@ bool sh_engine_restore(tShEngine * e, const uint8_t * data, size_t len) {
         if (e->table.path[0] == '\0') {
             set_host(e, NULL);
         } else if ((e->host != NULL) && same) {    // the host's undo: the plug-in is here already
-            put_in(e, state);
+            put_in(e, atomic_load(&e->current), state);
         } else if (start_host(e, e->table.path)) {
-            put_in(e, state);
+            put_in(e, atomic_load(&e->current), state);
         }
         e->touched = (e->host != NULL) && ((e->table.live.data != NULL) || sh_host_window_open(e->host));
         e->tell.programChanged(e->tell.user, atomic_load(&e->current));
@@ -506,7 +684,10 @@ static void log_phase(tShEngine * e, int was, int now) {
     if (now == eShSwap) {
         sh_log(&e->log, eShLogSwap, 0, (int)sh_switch_notes(&e->swap, eShNoteOff), 0.0);
     } else if (now == eShUp) {
-        sh_log(&e->log, eShLogUp, 0, (int)sh_switch_notes(&e->swap, eShNoteOn), now_seconds() - atomic_load(&e->askedAt));
+        double whole = now_seconds() - atomic_load(&e->askedAt);
+
+        atomic_store(&e->whole[atomic_load(&e->current)], whole);
+        sh_log(&e->log, eShLogUp, 0, (int)sh_switch_notes(&e->swap, eShNoteOn), whole);
     }
 }
 
@@ -525,12 +706,25 @@ static void wait_offline(tShEngine * e, const tShSettings * settings) {
     usleep((useconds_t)(settings->settleSeconds * 1e6));
 }
 
+static uint32_t frames_to_return(const tShSettings * settings, const tShTime * time, double rate) {
+    double unit = (settings->returns == eShReturnBar) ? ((time->timeSigNum * 4.0) / time->timeSigDen) : 1.0;
+
+    if (!time->playing || ((settings->returns != eShReturnBeat) && (settings->returns != eShReturnBar))) {
+        return 0u;
+    }
+    double from = (time->beat - time->barStart) / unit;
+    double left = (ceil(from - 1e-6) - from) * unit;
+
+    return (left > 0.0) ? (uint32_t)lround((left * 60.0 / time->tempo) * rate) : 0u;
+}
+
 void sh_engine_process(tShEngine * e, const tShSettings * settings, const tShTime * time, const tShEvent * events, uint32_t count,
                        float * left, float * right, uint32_t frames) {
     double       rate = (e->rate > 0.0) ? e->rate : 48000.0;
     tShSwitchHow how  = {
         settings->fade || (settings->warmNote >= 0), (settings->warmNote >= 0) ? 0.0f : (float)settings->floorGain,
-        (uint32_t)(settings->fadeSeconds * rate), e->offline ? 0u : (uint32_t)(settings->settleSeconds * rate), settings->warmNote
+        (uint32_t)(settings->fadeSeconds * rate), (uint32_t)(settings->riseSeconds * rate), e->offline ? 0u : (uint32_t)(settings->settleSeconds * rate), settings->warmNote,
+        frames_to_return(settings, time, rate), settings->returns == eShReturnNewNotes
     };
 
     double       start = now_seconds();
@@ -545,6 +739,8 @@ void sh_engine_process(tShEngine * e, const tShSettings * settings, const tShTim
     bool         ran  = false;
 
     if (os_unfair_lock_trylock(&e->lock)) {
+        ran = e->effect && (e->host == NULL);    // no effect: the sound goes by as it came
+
         if ((e->host != NULL) && (frames <= e->maxBlock)) {
             sh_host_process(e->host, time, e->swap.out, e->swap.outCount, left, right, left, right, frames);
             ran = true;

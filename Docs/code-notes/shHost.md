@@ -52,3 +52,8 @@ in SwapHost, behind the fade, went without. Pause While Switching keeps the two 
 The project holds the plug-in's full path. If it is not there, one of the same file name is looked for in the two plug-in folders and those inside them, so a project opens on
 another Mac. If there is none, an instrument is silent and an effect lets the sound by, the window says so, and the programs are saved again as they came. Choosing the
 same plug-in from another folder keeps the programs; a different one empties them. `MISSING=1 tools/do-test host <plug-in> <folder> <state>` tests all three.
+
+## 9. Edits still on their way (2026-12-25)
+A plug-in announces its own edits (a dial turned in its window, all of a preset it has just opened) and the host gives them back with the next blocks, 64 to a block. A sound put
+in meanwhile must not get them: they belong to the last one, and turned the new sound's dials to the old one's places. So the queue is forgotten first. The audio side alone moves
+its reading place, so forgetting only marks where to go on from. `LEFTOVER=1 tools/do-test host <plug-in> <folder> <state>` tests it.

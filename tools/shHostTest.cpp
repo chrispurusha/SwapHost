@@ -320,6 +320,57 @@ static int missing(const char * swapHost, const std::string &name, const std::st
     return failed;
 }
 
+// Edits the plug-in has announced and not been given yet must not land on the sound put in after them - shHost notes §9
+static int leftover(const char * path, const std::string &state) {
+    char      error[256] = "";
+    tShHost * h          = sh_host_create(path, false, error, sizeof(error));
+    size_t    before = 0, after = 0;
+    auto      run = [h](int blocks) {
+        std::vector<float> left(BLOCK), right(BLOCK);
+
+        for (int b = 0; b < blocks; b++) {
+            Pool    pool;
+            tShTime time = {};
+
+            time.tempo      = 120.0;
+            time.timeSigNum = time.timeSigDen = 4;
+            time.sample     = time.continuous = (int64_t)b * BLOCK;
+            sh_host_process(h, &time, nullptr, 0u, left.data(), right.data(), left.data(), right.data(), BLOCK);
+            pump(0.004);
+        }
+    };
+
+    if (h == nullptr) {
+        printf("FAILED  %s\n", error);
+        return 1;
+    }
+    sh_host_start(h, RATE, BLOCK, false);
+    run(100);
+    uint32_t    n   = (uint32_t)state.size();
+    std::string all((const char *)&n, 4);
+
+    all += state;
+    sh_host_set_state(h, (const uint8_t *)all.data(), all.size());
+    run(100);
+    uint8_t *   was = sh_host_get_state(h, &before);
+
+    for (int32 i = 0; (h->controller != nullptr) && (i < h->controller->getParameterCount()) && (i < 200); i++) {
+        ParameterInfo info = {};
+
+        if ((h->controller->getParameterInfo(i, info) == kResultOk) && (info.flags & ParameterInfo::kCanAutomate)) {
+            h->handler.performEdit(info.id, (h->controller->getParamNormalized(info.id) < 0.5) ? 0.9 : 0.1);
+        }
+    }
+
+    sh_host_set_state(h, was, before);
+    run(100);
+    uint8_t *   is  = sh_host_get_state(h, &after);
+    bool        ok  = (before == after) && (memcmp(was, is, before) == 0);
+
+    printf("%s leftover edits do not reach the next sound\n", ok ? "ok     " : "FAILED ");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char ** argv) {
     char       why[128] = "";
     int        states   = argc - 4;
@@ -338,6 +389,13 @@ int main(int argc, char ** argv) {
     if (states < 1) {
         fprintf(stderr, "usage: shHostTest <SwapHost.vst3> <plug-in.vst3> <out folder> <component state>...\n");
         return 2;
+    }
+
+    if (getenv("LEFTOVER") != nullptr) {
+        int failed = leftover(argv[2], read_file(argv[4]));
+
+        fflush(stdout);
+        _exit(failed);
     }
 
     if (getenv("MISSING") != nullptr) {

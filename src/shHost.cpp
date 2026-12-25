@@ -71,20 +71,31 @@ public:
     }
 
     bool take(ParamID * id, double * value) {
-        uint32_t r = tail.load();
+        uint32_t r = tail.load(), from = keep.load();
+
+        if ((int32_t)(from - r) > 0) {
+            r = from;
+        }
 
         if (r == head.load()) {
+            tail.store(r);
             return false;
         }
-        *id        = ids[r % RING];
-        *value     = values[r % RING];
+        *id    = ids[r % RING];
+        *value = values[r % RING];
         tail.store(r + 1u);
         return true;
     }
 
+    void forget(void) {   // notes §9: what is in it now is not wanted; the audio side steps over it
+        sh_lock(&lock);
+        keep.store(head.load());
+        sh_unlock(&lock);
+    }
+
 private:
     tShLock               lock = SH_LOCK_INIT;
-    std::atomic<uint32_t> head{0}, tail{0};
+    std::atomic<uint32_t> head{0}, tail{0}, keep{0};
     ParamID               ids[RING];
     double                values[RING];
 };
@@ -544,6 +555,7 @@ bool sh_host_set_state(tShHost * h, const uint8_t * data, size_t len) {
         h->controller->setComponentState(&component);
         component.pos = 0;
     }
+    h->handler.moved.forget();   // notes §9
     bool      took  = h->component->setState(&component) == kResultTrue;
 
     if (h->controller != nullptr) {

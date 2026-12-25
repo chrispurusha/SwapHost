@@ -40,7 +40,7 @@ Use the installer above, or download from [Releases](https://github.com/chrispur
 One copy plays one sound at a time: sounds heard together need a copy each.
 
 **It is a beta**: see the release's known issues. It hosts VST3 plug-ins only, by their main stereo output, and a host cannot automate the hosted plug-in's own parameters. A
-change is a short gap, not seamless. Tried in Ableton Live 12 on a Mac. The Windows version is new: tried on Windows 11 with a test host, not in a DAW yet.
+change is a short gap, not seamless. Tried in Ableton Live 12 and Cubase 15 on a Mac. The Windows version is new: tried on Windows 11 with a test host, not in a DAW yet.
 
 ## Converting a Live set
 

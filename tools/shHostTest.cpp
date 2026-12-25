@@ -35,9 +35,11 @@ struct Pool {
     ~Pool() {
     }
 };
+#if defined (_WIN32)
 #include <windows.h>
 #include <mmsystem.h>
 #include <ole2.h>
+#endif
 #endif
 
 #include "../src/shHost.cpp"
@@ -84,7 +86,7 @@ static void * play(void *) {
 
 #if defined (__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#else
+#elif defined (_WIN32)
     timeBeginPeriod(1);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 #endif
@@ -151,7 +153,7 @@ static void pump(double time) {
     while (seconds() < end) {
 #if defined (__APPLE__)
         [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow: 0.002]];
-#else
+#elif defined (_WIN32)
         MSG message;
 
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -159,6 +161,8 @@ static void pump(double time) {
             DispatchMessageW(&message);
         }
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 2, QS_ALLINPUT);
+#else
+        usleep(2000);    // the main thread is shPlatformLinux.c's own
 #endif
     }
 }
@@ -455,6 +459,15 @@ static int export_song(bool held) {
     return ok ? 0 : 1;
 }
 
+static void open_outer(void * title, int) {
+    printf("window: %s\n", sh_host_open_window(gOuter, (const char *)title, [](void *) {
+    }, nullptr) ? "open" : "NOT OPENED");
+}
+
+static void close_outer(void *, int) {
+    sh_host_close_window(gOuter);
+}
+
 int main(int argc, char ** argv) {
     char       why[128] = "";
     int        states   = argc - 4;
@@ -465,7 +478,7 @@ int main(int argc, char ** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
 #if defined (__APPLE__)
     [NSApplication sharedApplication];
-#else
+#elif defined (_WIN32)
     OleInitialize(nullptr);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 #endif
@@ -529,6 +542,20 @@ int main(int argc, char ** argv) {
     pthread_create(&thread, nullptr, play, nullptr);
     pump(4.0);
 
+#if defined (__linux__)
+    if (getenv("WINDOW") != nullptr) {    // for that many seconds, to be looked at and clicked from outside
+        sh_at_once(open_outer, (void *)"SwapHost test", 0);
+        pump(atof(getenv("WINDOW")));
+        gStop = true;
+        pthread_join(thread, nullptr);
+        sh_at_once(close_outer, nullptr, 0);
+        sh_host_destroy(gOuter);
+        pump(0.5);
+        printf("taken down with its windows\n");
+        _exit(0);
+    }
+#endif
+
 #if defined (_WIN32)
     if (getenv("CLICKS") != nullptr) {
         pthread_t hand;
@@ -573,13 +600,12 @@ int main(int argc, char ** argv) {
             }
 
             if (((made % 15) == 0) && (getenv("SOAK_CLOSED") == nullptr)) {
-                sh_host_open_window(gOuter, "soak", [](void *) {
-                }, nullptr);
+                sh_at_once(open_outer, (void *)"soak", 0);
             } else if ((made % 15) == 7) {
-                sh_host_close_window(gOuter);
+                sh_at_once(close_outer, nullptr, 0);
             }
         }
-        sh_host_close_window(gOuter);
+        sh_at_once(close_outer, nullptr, 0);
         gHold = false;
         printf("soak: %d changes, %.0f MB after 20, %.0f MB now, worst block %.1f ms\n", made, first, megabytes(), gWorst * 1000.0);
         gStop = true;

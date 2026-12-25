@@ -1,7 +1,8 @@
 # shPlatform
 
 ## 1. What it is
-What each system does its own way, behind one header: `shPlatformMac.m` and `shPlatformWin.c`. The engine, the host and the panel hold no system's calls beyond
+What each system does its own way, behind one header: `shPlatformMac.m`, `shPlatformWin.c` and, since 2026-12-25,
+`platform/linux/shPlatformLinux.c`. The engine, the host and the panel hold no system's calls beyond
 `shHost.cpp`'s choice of view type. `shLock.h` is apart because the audio thread's lock is inline.
 
 ## 2. The main thread on Windows
@@ -24,3 +25,31 @@ It belongs to the host's main window, not to SwapHost's own, so it stays above t
 ## 5. Tried on Windows
 `tools/do-windows-plugin test` also builds `shHostTest.exe`, which takes the arguments `tools/do-test host` gives it on the Mac. With `CLICKS` set it opens the panel, clicks and types as told, and
 takes pictures of the screen.
+
+## 6. The main thread on Linux
+A host gives a plug-in no main thread to call for, only its run loop while a window is open. So SwapHost has a thread of its own, one for all its copies, and
+to the hosted plug-in that is the main one: it is loaded, given its sounds, shown and closed there.
+
+- `sh_later()` queues a job for it; `sh_at_once()` runs one there and waits. On the Mac and Windows the second is a plain call.
+- `sh_aside()` is for calls into the host, on a thread of their own: the host may be waiting for us in `sh_at_once()`, so ours never waits for the host.
+- `sh_main_hold()` is a lock the thread holds through everything it does. The panel, drawn on the host's thread, holds it while it reads the engine.
+- `sh_watch()` gives the hosted plug-in its files and timers (shHost notes §10).
+- `sh_forget()` drops the jobs of a copy that is going.
+
+It wakes by an eventfd or every 5 ms while anything ticks, and ends when nothing is left. Our `.so` is pinned (`RTLD_NODELETE`), as on Windows.
+The latency is read from the audio side, so it is kept in an atomic and the host told only when it changes.
+
+## 7. Plug-in files on Linux
+A bundle's file is `Contents/<arch>-linux/<name>.so`; `ModuleEntry` and `ModuleExit` stand for `bundleEntry` and `bundleExit`. The file window is
+`zenity`, or `kdialog`, run as a process of its own and read from a pipe. It chooses folders, as a `.vst3` is one, and a path inside a bundle
+climbs to the bundle. With neither there the panel says which to install.
+
+## 8. The window on Linux
+A top-level X11 window on a connection of its own; the hosted view goes in a child of it, with the XEMBED messages. The scale is the desktop's `Xft.dpi`.
+At the edge of the screen the desktop may give another size than the one asked for. Asking again made the two correct each other for ever, so the same size given
+twice is accepted.
+
+## 9. Tried on Linux
+`tools/do-test-linux` makes `build/linux-test/shHostTest-<arch>`, which takes the arguments `tools/do-test host` gives it on the Mac; `WINDOW=<seconds>` opens the panel. On Ubuntu
+26.04, aarch64: program changes, saving, exports, a missing plug-in, the windows, and 730 changes with memory level at about 93 MB. In REAPER: two sounds stored, the project
+saved and opened again, and rendered with program changes and with Program Select automated. x86_64: the same test without its window, through Rosetta.

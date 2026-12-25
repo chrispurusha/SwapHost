@@ -41,6 +41,37 @@ void sh_later(void ( *work )(void * user, int number), void * user, int number);
 tShTicker * sh_ticker_start(void ( *tick )(void * user), void * user);           // every 5 ms, on the main thread
 void sh_ticker_stop(tShTicker * ticker);                                         // from any thread: no tick begins after it
 
+#if defined (__linux__)
+// The main thread is one of our own there, and the host's is another. notes §6
+void sh_at_once(void ( *work )(void * user, int number), void * user, int number);    // on the main thread, and waits for it
+void sh_aside(void ( *work )(void * user, int number), void * user, int number);      // on neither: a call into the host, which may wait for its own
+void sh_main_hold(void);                                                              // the main thread does nothing until it is let go
+void sh_main_release(void);
+void sh_forget(void * user);                                                          // nothing asked for with it is done any more
+bool sh_watch(int fd, double every, void (*heard)(void * user, int fd), void * user); // a file to read, or with -1 a timer in seconds
+bool sh_unwatch(void ( *heard )(void * user, int fd), void * user);
+bool sh_can_choose(void);                                                             // whether there is a program to choose a file with
+#else
+
+static inline void sh_at_once(void ( *work )(void * user, int number), void * user, int number) {
+    work(user, number);
+}
+
+static inline void sh_main_hold(void) {
+}
+
+static inline void sh_main_release(void) {
+}
+
+static inline void sh_forget(void * user) {
+    (void)user;
+}
+
+static inline bool sh_can_choose(void) {
+    return true;
+}
+#endif
+
 const char * sh_font_path(void);                                                 // the panel's: Arial
 
 // ---- Plug-in files, paths in UTF-8 with '/'. notes §3 -----------------------------------------------------------
@@ -66,7 +97,7 @@ typedef struct {
 } tShWindowTell;
 
 tShWindow * sh_window_create(int width, int height, bool resizable, const char * title, const tShWindowTell * tell); // hidden
-void * sh_window_parent(tShWindow * w);                                                                              // an NSView, an HWND
+void * sh_window_parent(tShWindow * w);                                                                              // an NSView, an HWND, an X11 window's number
 float sh_window_scale(tShWindow * w);                                                                                // what the view is to be told, 0 where the system does it
 void sh_window_fit(tShWindow * w, int width, int height);
 void sh_window_title(tShWindow * w, const char * title);

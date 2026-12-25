@@ -84,5 +84,6 @@ against 67. Cold jumps between scenes: everything was in after 0.75 to 2.3 s, qu
 4. A set of automatable slots, each given one of the hosted plug-in's parameters.
 5. Audio Units as hosted plug-ins; more outputs.
 6. Windows: a session in real DAWs there, and the set converter. It is built and tried with a test host only (code notes, shPlatform).
+   Linux: other makers' plug-ins inside, and DAWs beside REAPER.
 7. Kontakt's own memory settings: how much of each sample it preloads. Measure memory, change time and dropouts at several sizes, and say which
    suits one Kontakt that switches; less preloaded may also make each change quicker.

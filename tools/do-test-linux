@@ -1,0 +1,20 @@
+#!/bin/zsh
+# tools/do-test's shHostTest for Linux, built on this Mac beside the plug-in: build/linux-test/shHostTest-<arch>, run there as
+#   shHostTest <SwapHost.vst3> <plug-in.vst3> <out folder> <state files...>      (WINDOW=20: its window, for that many seconds)
+# ../SynthLib/tools/do-linux-plugin . first, whose sysroot and zig it uses.
+set -e
+cd ${0:a:h}/..
+SL=${SYNTHLIB_DIR:-../SynthLib}
+SDK=${VST3_SDK:-$HOME/Documents/vst3sdk}
+SYSROOT=${LINUX_SYSROOT:-$HOME/Developer/linux-sysroot}
+ZIG=${ZIG:-$(whence -p zig || print -l ${MPC_SDK:-$SL/../mpc-plugin-builder-sdk}/.sdk-tools/zigenv/lib/python*/site-packages/ziglang/zig(N) | head -1)}
+for arch in ${@:-x86_64 aarch64}; do
+    obj=build/linux-test/$arch
+    mkdir -p $obj
+    flags=(-target $arch-linux-gnu.${LINUX_GLIBC:-2.31} -O2 -g -D_GNU_SOURCE -Isrc -I$SL/src -isystem $SYSROOT/include -isystem $SDK)
+    for f in src/shTable.c platform/linux/shPlatformLinux.c $SL/src/synthlibFontLinux.c; do $ZIG cc $flags -std=gnu17 -Wall -c $f -o $obj/${f:t:r}.o; done
+    $ZIG c++ $flags -std=gnu++17 -Wall -Wno-pragma-pack -o build/linux-test/shHostTest-$arch tools/shHostTest.cpp $SDK/public.sdk/source/vst/vstinitiids.cpp \
+        $SDK/pluginterfaces/base/{funknown,coreiids}.cpp $SDK/public.sdk/source/common/commoniids.cpp $obj/*.o \
+        -L$SYSROOT/lib/$arch-linux-gnu -Wl,--allow-shlib-undefined -lX11 -lpthread -ldl -lm
+    print "built: build/linux-test/shHostTest-$arch"
+done

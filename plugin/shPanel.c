@@ -100,23 +100,33 @@ static void go_to(void * inst, int program) {
     (void)sh_engine_ask(sh_plugin_engine(inst), program);
 }
 
+static void store(void * inst, int program) {
+    sh_engine_store(sh_plugin_engine(inst), program);
+}
+
+static void clear(void * inst, int program) {
+    sh_engine_clear(sh_plugin_engine(inst), program);
+}
+
 static void name_done(void * context, const char * name) {
     (void)context;
 
     if (gNaming >= 0) {
+        sh_main_hold();
         sh_engine_rename(sh_plugin_engine(gFor), gNaming, name);
+        sh_main_release();
     }
     gNaming = -1;
 }
 
 static void action_store(int index) {
     (void)index;
-    sh_engine_store(sh_plugin_engine(gFor), gProgram);
+    sh_at_once(store, gFor, gProgram);
 }
 
 static void action_edit(int index) {
     (void)index;
-    sh_engine_edit(sh_plugin_engine(gFor), gProgram);
+    sh_at_once(edit_program, gFor, gProgram);
 }
 
 static void action_rename(int index) {
@@ -127,7 +137,7 @@ static void action_rename(int index) {
 
 static void action_clear(int index) {
     (void)index;
-    sh_engine_clear(sh_plugin_engine(gFor), gProgram);
+    sh_at_once(clear, gFor, gProgram);
 }
 
 static void program_menu(void * inst, int program, tCoord at) {
@@ -482,6 +492,7 @@ static void panel_top(void * user) {
     tShEngine * e = sh_plugin_engine(user);
     char        text[24];
 
+    sh_main_hold();    // what is hosted may be on its way out: shPlatform notes §6
     draw_strip(e, sh_plugin_settle(user));
 
     for (int page = 0; page <= MONITOR_PAGE; page++) {
@@ -504,6 +515,7 @@ static void panel_top(void * user) {
     } else {
         draw_programs(e);
     }
+    sh_main_release();
 }
 
 // ---- Pressed ----------------------------------------------------------------------------------------------------
@@ -518,12 +530,17 @@ static bool panel_press(void * user, tCoord at) {
     }
 
     if (inside(strip_button(0), at)) {
-        sh_engine_store(e, sh_engine_current(e));
+        sh_at_once(store, user, sh_engine_current(e));
         return true;
     }
 
     if (inside(strip_button(1), at)) {
         sh_later(show_window, user, sh_engine_window_open(e) ? 0 : 1);
+        return true;
+    }
+
+    if (inside(strip_button(2), at) && !sh_can_choose()) {
+        show_alert("Choose Plug-in", "Choosing a plug-in needs a program that shows a file window: install zenity or kdialog.");
         return true;
     }
 

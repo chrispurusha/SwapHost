@@ -41,6 +41,8 @@
 
 #if defined (_WIN32)
 #define VIEW_TYPE    kPlatformTypeHWND
+#elif defined (__linux__)
+#define VIEW_TYPE    kPlatformTypeX11EmbedWindowID
 #else
 #define VIEW_TYPE    kPlatformTypeNSView
 #endif
@@ -48,7 +50,49 @@
 namespace
 {
 
-HostApp gHostApp;
+#if defined (__linux__)
+// notes §10: a plug-in there has its files and timers from its host
+class RunLoop : public Linux::IRunLoop
+{
+public:
+    tresult PLUGIN_API queryInterface(const TUID iid, void ** o) override {
+        QUERY_INTERFACE(iid, o, FUnknown::iid, Linux::IRunLoop)
+        QUERY_INTERFACE(iid, o, Linux::IRunLoop::iid, Linux::IRunLoop)
+        * o = nullptr;
+        return kNoInterface;
+    }
+    uint32 PLUGIN_API addRef(void) override {return 1;}
+    uint32 PLUGIN_API release(void) override {return 1;}
+
+    tresult PLUGIN_API registerEventHandler(Linux::IEventHandler * handler, Linux::FileDescriptor fd) override {
+        return ((handler != nullptr) && (fd >= 0) && sh_watch(fd, 0.0, heard, handler)) ? kResultTrue : kInvalidArgument;
+    }
+    tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler * handler) override {return sh_unwatch(heard, handler) ? kResultTrue : kInvalidArgument;}
+
+    tresult PLUGIN_API registerTimer(Linux::ITimerHandler * handler, Linux::TimerInterval milliseconds) override {
+        return ((handler != nullptr) && (milliseconds > 0) && sh_watch(-1, (double)milliseconds * 0.001, due, handler)) ? kResultTrue : kInvalidArgument;
+    }
+    tresult PLUGIN_API unregisterTimer(Linux::ITimerHandler * handler) override {return sh_unwatch(due, handler) ? kResultTrue : kInvalidArgument;}
+
+private:
+    static void heard(void * handler, int fd) {((Linux::IEventHandler *)handler)->onFDIsSet(fd);}
+    static void due(void * handler, int) {((Linux::ITimerHandler *)handler)->onTimer();}
+};
+
+RunLoop        gRunLoop;
+
+class LoopingHostApp : public HostApp
+{
+public:
+    tresult PLUGIN_API queryInterface(const TUID iid, void ** o) override {
+        return (HostApp::queryInterface(iid, o) == kResultOk) ? kResultOk : gRunLoop.queryInterface(iid, o);
+    }
+};
+
+LoopingHostApp gHostApp;
+#else
+HostApp        gHostApp;
+#endif
 
 // Parameters moved on one thread for another; the audio side never waits
 class Ring
@@ -138,8 +182,12 @@ public:
     tresult PLUGIN_API queryInterface(const TUID iid, void ** o) override {
         QUERY_INTERFACE(iid, o, FUnknown::iid, IPlugFrame)
         QUERY_INTERFACE(iid, o, IPlugFrame::iid, IPlugFrame)
-        * o = nullptr;
+#if defined (__linux__)
+        return gRunLoop.queryInterface(iid, o);
+#else
+        *o = nullptr;
         return kNoInterface;
+#endif
     }
     uint32 PLUGIN_API addRef(void) override {return 1;}
     uint32 PLUGIN_API release(void) override {return 1;}

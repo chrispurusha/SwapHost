@@ -1,0 +1,69 @@
+SwapHost for Linux (experimental)
+=================================
+
+WHAT IS IN HERE
+
+  SwapHost.vst3   the VST3 plug-in
+  LICENSE         the GNU General Public License, version 3
+  Licences/       the licences of what it uses
+
+SwapHost holds one other plug-in and changes its whole sound with a MIDI program
+change, even if that plug-in does not support program changes itself. A set then
+needs one copy of a large instrument, not one for each sound. It holds two
+plug-ins: SwapHost, for an instrument, and SwapHost FX, for an effect. It hosts
+Linux VST3s only, for the same kind of machine.
+
+INSTALLING
+
+ChrisPurushaInstaller does this for you, and updates it later:
+https://github.com/chrispurusha/ChrisPurushaInstaller/releases
+
+By hand: the .vst3 is a FOLDER holding the builds for both kinds of machine; the
+host picks its own. Copy it, whole, into ~/.vst3 and rescan the plug-ins:
+
+  mkdir -p ~/.vst3
+  cp -r SwapHost.vst3 ~/.vst3/
+
+USING IT
+
+1. Put SwapHost on a MIDI track. Press Choose Plug-in, choose the .vst3 folder of
+   the plug-in, then press Show Plug-in.
+2. Set a sound in the plug-in and click an empty program to store it there. Do the
+   same for each sound.
+3. Send a program change with the number shown.
+
+One copy plays one sound at a time: sounds heard together need a copy each. If the
+first notes after a change sound thin, raise Settle. Help, at the top of its
+window, says more. Try it on a copy of a project before you rely on it.
+
+WHAT IT NEEDS
+
+A VST3 host, and:
+
+A desktop with X11 or XWayland (any current Ubuntu, Debian or Fedora desktop),
+OpenGL, and glibc 2.31 or later: Ubuntu 20.04, Debian 11, Fedora 32 and
+anything newer. Most desktops have all of it already. If something is missing,
+on Ubuntu or Debian:
+
+  sudo apt install libgl1 libx11-6 zenity fonts-liberation
+
+The text is drawn in Arial if it is installed, otherwise in Liberation Sans or
+DejaVu Sans.
+Choose Plug-in needs zenity or kdialog.
+
+HOW FAR IT HAS BEEN TRIED
+
+The ARM build has been run in a virtual machine with a test host: changing sounds,
+exports, its window and the hosted plug-in's, with two of my own plug-ins inside.
+In REAPER it changes sounds by program change and comes back with its project.
+The Intel and AMD build has been run too, without its window. It has not been tried
+with other makers' plug-ins.
+
+LICENCES
+
+SwapHost is free software under the GNU General Public License version 3:
+https://github.com/chrispurusha/SwapHost . It uses FreeType (FTL) and Steinberg's
+VST3 SDK (MIT); their licences are in the Licences folder. No
+other plug-in comes with it: what you host needs its own licence. Portions of this
+software are copyright (C) The FreeType Project (www.freetype.org). All rights
+reserved. VST is a trademark of Steinberg Media Technologies GmbH.

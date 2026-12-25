@@ -57,3 +57,8 @@ same plug-in from another folder keeps the programs; a different one empties the
 A plug-in announces its own edits (a dial turned in its window, all of a preset it has just opened) and the host gives them back with the next blocks, 64 to a block. A sound put
 in meanwhile must not get them: they belong to the last one, and turned the new sound's dials to the old one's places. So the queue is forgotten first. The audio side alone moves
 its reading place, so forgetting only marks where to go on from. `LEFTOVER=1 tools/do-test host <plug-in> <folder> <state>` tests it.
+
+## 10. A run loop for the plug-in inside, on Linux (2026-12-25)
+A Linux plug-in has no loop to wait on its window's connection or to keep a timer: it asks its host for both, through `IRunLoop`. Ours comes from the view's frame,
+where the interface says to look, and from the host context as well, where some plug-ins do. The files and timers go to our own thread
+(shPlatform notes §6) and are dropped with the view or the plug-in.

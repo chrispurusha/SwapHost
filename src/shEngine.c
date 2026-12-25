@@ -600,7 +600,11 @@ void sh_engine_edit(tShEngine * e, int program) {
 }
 
 bool sh_engine_window_open(tShEngine * e) {
-    return (e->host != NULL) && sh_host_window_open(e->host);
+    sh_main_hold();
+    bool open = (e->host != NULL) && sh_host_window_open(e->host);
+
+    sh_main_release();
+    return open;
 }
 
 // ---- Saved. notes §4 --------------------------------------------------------------------------------------------

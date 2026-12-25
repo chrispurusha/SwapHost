@@ -1,0 +1,24 @@
+#!/bin/zsh
+#
+# do-release-linux - builds the VST3 for a Linux release, on this Mac, and packs it for GitHub.
+#
+#   ./do-release-linux beta|patch|minor|major|final   as ./do-release, from the newest tag
+#   ./do-release-linux 0.9.0-rc1                      a version as given; none reuses the newest tag
+#   ./do-release-linux beta ~/tmp                     into a different directory (default: the Desktop)
+#
+# Writes ONE .tar.gz, SwapHost-<version>-linux.tar.gz: SwapHost.vst3 (both architectures in
+# one bundle), "Read Me First.txt", LICENSE and Licences/.
+# ./do-release runs this after the Windows .zip. Never creates or pushes the tag. Needs zig and the Linux sysroot
+# (../SynthLib/Docs/build.md, "Linux"); the version, checks and packing are ../SynthLib/tools/release.zsh.
+
+set -e
+cd ${0:a:h}
+source ../SynthLib/tools/release.zsh
+
+release_begin SwapHost "$@"
+release_linux_plugins .
+release_plugin_licences
+cp LICENSE "$RELEASE_DIR/"
+release_read_me "platform/linux/Read Me First.txt"
+release_pack
+release_tag_hint

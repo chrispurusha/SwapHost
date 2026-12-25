@@ -1,6 +1,6 @@
 # SwapHost
 
-One plug-in, a new sound with every MIDI program change, even if the plug-in doesn't support program changes itself. A VST3 for macOS and Windows, and an Audio Unit
+One plug-in, a new sound with every MIDI program change, even if the plug-in doesn't support program changes itself. A VST3 for macOS, Windows and (experimentally) Linux, and an Audio Unit
 for macOS, that hosts one other VST3 plug-in, so a set needs one copy of a large instrument instead of one for each sound.
 
 ![SwapHost with Sn2Alike inside: twelve programs, and the plug-in's own window behind](Docs/SwapHost-promo.png)
@@ -18,6 +18,7 @@ Use the installer above, or download from [Releases](https://github.com/chrispur
 
 - **macOS**: the `.dmg`. macOS 12 or later, Apple silicon or Intel.
 - **Windows**: the `-windows.zip`, with a folder for ordinary PCs (`x64`) and one for DAWs that run natively on Windows on ARM (`arm64`). 64-bit Windows 10 or later.
+- **Linux** (experimental): the `-linux.tar.gz`, for Intel or AMD and for ARM. Choose Plug-in needs zenity or kdialog. It hosts Linux VST3s only.
 
 **SwapHost** is the instrument, **SwapHost FX** the effect; both come in the one plug-in file.
 
@@ -40,7 +41,7 @@ Use the installer above, or download from [Releases](https://github.com/chrispur
 One copy plays one sound at a time: sounds heard together need a copy each.
 
 **It is a beta**: see the release's known issues. It hosts VST3 plug-ins only, by their main stereo output, and a host cannot automate the hosted plug-in's own parameters. A
-change is a short gap, not seamless. Tried in Ableton Live 12 and Cubase 15 on a Mac. The Windows version is new: tried on Windows 11 with a test host, not in a DAW yet.
+change is a short gap, not seamless. Tried in Ableton Live 12 and Cubase 15 on a Mac. The Windows version is new: tried on Windows 11 with a test host, not in a DAW yet. The Linux version is newer still: tried in REAPER on ARM, with my own plug-ins inside.
 
 ## Converting a Live set
 
@@ -60,7 +61,8 @@ their own tracks unless asked for (`--no-instant`), and `--instant WORD` keeps o
 `~/Documents/vst3sdk` or `$VST3_SDK`. The host needs the SDK's headers, so the Audio Unit does too. `tools/do-test` checks the
 switch and the table; `tools/do-test host <plug-in.vst3> <out folder> <states...>` runs the built VST3 with a plug-in inside.
 
-`tools/do-windows-plugin` builds the Windows VST3 on a Mac, with llvm-mingw. `./do-release beta` makes the `.dmg` and the Windows `.zip`.
+`tools/do-windows-plugin` builds the Windows VST3 on a Mac, with llvm-mingw. `./do-release beta` makes the `.dmg`, the Windows `.zip` and
+the Linux `.tar.gz` (`SWAPHOST_RELEASE_SKIP_LINUX=1` leaves the last out; it is built with zig).
 
 ## Licence
 

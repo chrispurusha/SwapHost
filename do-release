@@ -6,7 +6,7 @@
 #   ./do-release 0.9.0-rc1                      a version as given; none reuses the newest tag
 #   ./do-release beta ~/tmp                     into a different directory (default: the Desktop)
 #
-# Then ./do-release-windows at the same version; SWAPHOST_RELEASE_SKIP_WINDOWS=1 leaves it out.
+# Then ./do-release-windows and ./do-release-linux at the same version; SWAPHOST_RELEASE_SKIP_WINDOWS=1 or _LINUX=1 leaves one out.
 # Never creates or pushes the tag. Needs the VST3 SDK. The version, the builds, the checks and the packing are
 # ../SynthLib/tools/release.zsh.
 
@@ -84,4 +84,4 @@ VST is a trademark of Steinberg Media Technologies GmbH. Other names are
 trademarks of their owners, who have nothing to do with this project.
 EOF
 release_pack
-release_others SWAPHOST windows
+release_others SWAPHOST windows linux

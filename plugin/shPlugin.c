@@ -63,14 +63,17 @@ static tSynthLibParam gParams[kParamCount]         = {
 };
 
 typedef struct {
-    tShEngine *    engine;
-    _Atomic double value[kPanelCount];
-    tShEvent       events[SH_EVENTS_MAX];
-    uint32_t       count;
-    int64_t        run;                // samples since it was made
-    bool           moved[SH_CONTROLS]; // notes §2
-    uint8_t *      saved;              // between the host asking how much and taking it
-    size_t         savedLen;
+    tShEngine *      engine;
+    _Atomic double   value[kPanelCount];
+    tShEvent         events[SH_EVENTS_MAX];
+    uint32_t         count;
+    int64_t          run;                // samples since it was made
+    bool             moved[SH_CONTROLS]; // notes §2
+    uint8_t *        saved;              // between the host asking how much and taking it
+    size_t           savedLen;
+#if defined (__linux__)
+    _Atomic uint32_t latency;          // shPlatform notes §6
+#endif
 } tSwapHost;
 
 tShEngine * sh_plugin_engine(void * inst) {
@@ -99,9 +102,27 @@ static double gain_of(double db) {
 
 // ---- One copy ---------------------------------------------------------------------------------------------------
 
+#if defined (__linux__)
+
+static void tell_host(void * user, int number) {
+    (void)number;
+    synthlib_plugin_latency_changed(user);
+}
+
+static void latency_changed(void * user) {    // the host asks for it at once, perhaps from a thread that must not wait
+    tSwapHost * t   = (tSwapHost *)user;
+    uint32_t    now = sh_engine_latency(t->engine);
+
+    if (atomic_exchange(&t->latency, now) != now) {
+        sh_aside(tell_host, user, 0);
+    }
+}
+#else
+
 static void latency_changed(void * user) {
     synthlib_plugin_latency_changed(user);
 }
+#endif
 
 // Not told to the host: it would hand the program back as one to go to. shEngine notes §2
 static void program_changed(void * user, int program) {
@@ -135,13 +156,33 @@ static void * sh_create(const tSynthLibPluginDesc * desc) {
 static void sh_destroy(void * inst) {
     tSwapHost * t = (tSwapHost *)inst;
 
+    sh_forget(inst);
     sh_engine_destroy(t->engine);
     free(t->saved);
     free(t);
 }
 
+typedef struct {
+    tSwapHost *            of;
+    const tSynthLibSetup * setup;
+    const uint8_t *        data;
+    size_t                 len;
+} tAsked;
+
+static void prepare_now(void * user, int number) {
+    tAsked * asked = (tAsked *)user;
+
+    (void)number;
+    sh_engine_prepare(asked->of->engine, asked->setup->sampleRate, asked->setup->maxFrames, asked->setup->offline);
+#if defined (__linux__)
+    atomic_store(&asked->of->latency, sh_engine_latency(asked->of->engine));    // the host asks once this is done
+#endif
+}
+
 static void sh_prepare(void * inst, const tSynthLibSetup * setup) {
-    sh_engine_prepare(((tSwapHost *)inst)->engine, setup->sampleRate, setup->maxFrames, setup->offline);
+    tAsked asked = {.of = (tSwapHost *)inst, .setup = setup};
+
+    sh_at_once(prepare_now, &asked, 0);
 }
 
 static void sh_reset(void * inst) {
@@ -149,7 +190,11 @@ static void sh_reset(void * inst) {
 }
 
 static uint32_t sh_latency(void * inst) {
+#if defined (__linux__)
+    return atomic_load(&((tSwapHost *)inst)->latency);
+#else
     return sh_engine_latency(((tSwapHost *)inst)->engine);
+#endif
 }
 
 // ---- A block ----------------------------------------------------------------------------------------------------
@@ -352,12 +397,19 @@ static bool sh_param_text(const tSynthLibPluginDesc * desc, void * inst, uint32_
 
 // ---- Saved. shEngine notes §4 -----------------------------------------------------------------------------------
 
+static void save_now(void * user, int number) {
+    tSwapHost * t = (tSwapHost *)user;
+
+    (void)number;
+    free(t->saved);
+    t->saved = sh_engine_save(t->engine, &t->savedLen);
+}
+
 static size_t sh_get_state(void * inst, void * out, size_t len) {
     tSwapHost * t = (tSwapHost *)inst;
 
     if (out == NULL) {    // the size, then the same bytes: a plug-in's own state may be another length each time
-        free(t->saved);
-        t->saved = sh_engine_save(t->engine, &t->savedLen);
+        sh_at_once(save_now, t, 0);
         return t->savedLen;
     }
     size_t      n = (len < t->savedLen) ? len : t->savedLen;
@@ -371,8 +423,17 @@ static size_t sh_get_state(void * inst, void * out, size_t len) {
     return n;
 }
 
+static void restore_now(void * user, int number) {
+    tAsked * asked = (tAsked *)user;
+
+    (void)number;
+    (void)sh_engine_restore(asked->of->engine, asked->data, asked->len);
+}
+
 static void sh_set_state(void * inst, const void * data, size_t len) {
-    (void)sh_engine_restore(((tSwapHost *)inst)->engine, (const uint8_t *)data, len);
+    tAsked asked = {.of = (tSwapHost *)inst, .data = (const uint8_t *)data, .len = len};
+
+    sh_at_once(restore_now, &asked, 0);
 }
 
 static uint32_t sh_state_params(const tSynthLibPluginDesc * desc, const void * data, size_t len, tSynthLibParamValue * out, uint32_t capacity) {

@@ -47,6 +47,25 @@ static inline void sh_unlock(tShLock * lock) {
     ReleaseSRWLockExclusive(lock);
 }
 
+#elif defined (__linux__)
+
+#include <pthread.h>
+
+typedef pthread_mutex_t tShLock;
+#define SH_LOCK_INIT    PTHREAD_MUTEX_INITIALIZER
+
+static inline void sh_lock(tShLock * lock) {
+    pthread_mutex_lock(lock);
+}
+
+static inline bool sh_try_lock(tShLock * lock) {
+    return pthread_mutex_trylock(lock) == 0;
+}
+
+static inline void sh_unlock(tShLock * lock) {
+    pthread_mutex_unlock(lock);
+}
+
 #else
 
 #include <os/lock.h>

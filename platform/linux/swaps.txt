@@ -1,0 +1,2 @@
+# Left out of the Linux build; do-plugin's list is the Mac's. shPlatformLinux.c, beside this, takes its place
+shPlatformMac.m

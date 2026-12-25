@@ -20,17 +20,40 @@
 // shHostTest <SwapHost.vst3> <plug-in.vst3> <out folder> <component state>...
 // The states become programs 1, 2, 3...; each is played by a program change and its notes written to a WAV-less .f32
 
-#include "../src/shHost.mm"
+#if defined (__APPLE__)
+#import <Cocoa/Cocoa.h>
+extern "C" void * objc_autoreleasePoolPush(void);
+extern "C" void objc_autoreleasePoolPop(void * pool);
+
+struct Pool {
+    void * pool = objc_autoreleasePoolPush();
+
+    ~Pool() {objc_autoreleasePoolPop(pool);}
+};
+#else
+struct Pool {
+    ~Pool() {
+    }
+};
+#include <windows.h>
+#include <mmsystem.h>
+#include <ole2.h>
+#endif
+
+#include "../src/shHost.cpp"
 #include "../src/shTable.h"
 
 namespace Steinberg
 {
 
+#if defined (__APPLE__)
 DEF_CLASS_IID(IPlugFrame)     // the plug-in has it from SynthLib
+DEF_CLASS_IID(IPlugViewContentScaleSupport)
+#endif
 
 }
 
-#include <mach/mach.h>
+#include <cmath>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -45,15 +68,11 @@ static std::atomic<double> gWorst{0.0};
 static std::vector<float>  gHeard;
 
 static double seconds(void) {
-    return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
+    return sh_now();
 }
 
 static double megabytes(void) {
-    task_vm_info_data_t    info;
-    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
-
-    task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &n);
-    return (double)info.phys_footprint / 1048576.0;
+    return sh_megabytes();
 }
 
 static void * play(void *) {
@@ -63,7 +82,12 @@ static void * play(void *) {
     int64_t              at      = 0;
     double               next    = seconds();
 
+#if defined (__APPLE__)
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#else
+    timeBeginPeriod(1);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+#endif
 
     while (!gStop) {
         tShEvent events[4];
@@ -125,28 +149,128 @@ static void pump(double time) {
     double end = seconds() + time;
 
     while (seconds() < end) {
-        [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
+#if defined (__APPLE__)
+        [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow: 0.002]];
+#else
+        MSG message;
+
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 2, QS_ALLINPUT);
+#endif
     }
 }
 
 static std::string read_file(const char * path) {
-    NSData * data = [NSData dataWithContentsOfFile:@(path)];
+    std::string all;
+    FILE *      f = fopen(path, "rb");
+    char        part[65536];
+    size_t      n;
 
-    return std::string((const char *)data.bytes, data.length);
+    while ((f != nullptr) && ((n = fread(part, 1, sizeof(part), f)) > 0)) {
+        all.append(part, n);
+    }
+
+    if (f != nullptr) {
+        fclose(f);
+    }
+    return all;
 }
+
+#if defined (_WIN32)
+// CLICKS="c 550 72;w 3;p shot.bmp;t C:\path;...": clicks in the panel, waits, pictures of the screen, typing. Docs/code-notes/shPlatform.md §5
+static HWND gPanel;
+
+static void picture(const char * path) {
+    int              w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    HDC              screen = GetDC(nullptr), dc = CreateCompatibleDC(screen);
+    BITMAPINFO       info   = {{sizeof(BITMAPINFOHEADER), w, h, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {}};
+    void *           bits   = nullptr;
+    HBITMAP          bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    DWORD            size   = (DWORD)(w * h * 4);
+    BITMAPFILEHEADER head   = {0x4d42, 54u + size, 0, 0, 54u};
+
+    SelectObject(dc, bitmap);
+    BitBlt(dc, 0, 0, w, h, screen, 0, 0, SRCCOPY);
+    FILE *           f      = fopen(path, "wb");
+
+    if (f != nullptr) {
+        fwrite(&head, 1, sizeof(head), f);
+        fwrite(&info.bmiHeader, 1, 40, f);
+        fwrite(bits, 1, size, f);
+        fclose(f);
+    }
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    ReleaseDC(nullptr, screen);
+}
+
+static void key(WORD code, WORD unicode) {
+    INPUT in[2] = {};
+
+    in[0].type       = in[1].type = INPUT_KEYBOARD;
+    in[0].ki.wVk     = in[1].ki.wVk = code;
+    in[0].ki.wScan   = in[1].ki.wScan = unicode;
+    in[0].ki.dwFlags = (unicode != 0) ? KEYEVENTF_UNICODE : 0;
+    in[1].ki.dwFlags = in[0].ki.dwFlags | KEYEVENTF_KEYUP;
+    SendInput(2, in, sizeof(INPUT));
+}
+
+static void * drive(void *) {
+    std::string all = getenv("CLICKS");
+
+    for (size_t at = 0; at < all.size();) {
+        size_t      end  = std::min(all.find(';', at), all.size());
+        std::string step = all.substr(at, end - at);
+        int         x = 0, y = 0;
+
+        at = end + 1;
+
+        if (sscanf(step.c_str(), "c %d %d", &x, &y) == 2) {
+            RECT   r;
+            HWND   to    = GetWindow(gPanel, GW_CHILD);
+
+            GetClientRect(to, &r);
+            LPARAM where = MAKELPARAM(x * r.right / 800, y * r.right / 800);
+
+            PostMessageW(to, WM_MOUSEMOVE, 0, where);
+            PostMessageW(to, WM_LBUTTONDOWN, MK_LBUTTON, where);
+            Sleep(120);
+            PostMessageW(to, WM_LBUTTONUP, 0, where);
+        } else if (step[0] == 'w') {
+            Sleep((DWORD)(atof(step.c_str() + 1) * 1000.0));
+        } else if (step[0] == 'p') {
+            picture(step.c_str() + 2);
+        } else if (step[0] == 't') {
+            for (size_t i = 2; i < step.size(); i++) {
+                key(0, (WORD)step[i]);
+            }
+
+            key(VK_RETURN, 0);
+        } else if (step[0] == 'x') {    // the front window's close button
+            PostMessageW(GetForegroundWindow(), WM_CLOSE, 0, 0);
+        }
+    }
+
+    gStop = true;
+    return nullptr;
+}
+#endif
 
 // A plug-in that has moved, and one that is not there: Docs/code-notes/shHost.md §8
 static int missing(const char * swapHost, const std::string &name, const std::string &state) {
     int failed = 0;
 
     for (int test = 0; test < 3; test++) {
-        const char * title[3] = {"moved: found in the plug-in folders and its sound put in", "missing: silent, and what the project held is given back as it was",
-                                 "missing effect: the sound goes by"};
-        tShTable *   table    = (tShTable *)calloc(1, sizeof(tShTable));
-        char         why[128] = "";
-        size_t       len = 0, size = 0;
-        uint32_t     n        = (uint32_t)state.size();
-        std::string  all((const char *)&n, 4);
+        const char *       title[3] = {"moved: found in the plug-in folders and its sound put in", "missing: silent, and what the project held is given back as it was",
+                                       "missing effect: the sound goes by"};
+        tShTable *         table    = (tShTable *)calloc(1, sizeof(tShTable));
+        char               why[128] = "";
+        size_t             len = 0, size = 0;
+        uint32_t           n        = (uint32_t)state.size();
+        std::string        all((const char *)&n, 4);
 
         all += state;
         snprintf(table->path, sizeof(table->path), "/Nowhere/%s", (test == 0) ? name.c_str() : "Not A Plug-in.vst3");
@@ -155,18 +279,19 @@ static int missing(const char * swapHost, const std::string &name, const std::st
             sh_blob_copy(&table->program[i].state, all.data(), all.size());
         }
 
-        uint8_t *    blob     = sh_table_write(table, &len);
-        std::string  outer((const char *)&len, 4);
+        uint8_t *          blob     = sh_table_write(table, &len);
+        std::string        outer((const char *)&len, 4);
 
         outer.append((const char *)blob, len);
-        tShHost *    h        = sh_host_create(swapHost, test == 2, why, sizeof(why));
-        std::vector<float> in (BLOCK, 0.25f), left(BLOCK), right(BLOCK);
-        double       heard    = 0.0;
+        tShHost *          h        = sh_host_create(swapHost, test == 2, why, sizeof(why));
+        std::vector<float> in(BLOCK, 0.25f), left(BLOCK), right(BLOCK);
+        double             heard    = 0.0;
 
         sh_host_start(h, RATE, BLOCK, false);
         sh_host_set_state(h, (const uint8_t *)outer.data(), outer.size());
 
-        for (int b = 0; b < 300; b++) @autoreleasepool {
+        for (int b = 0; b < 300; b++) {
+            Pool     pool;
             tShTime  time = {};
             tShEvent note = {eShNoteOn, 0u, 0u, 48u, 0.8f};
 
@@ -178,9 +303,10 @@ static int missing(const char * swapHost, const std::string &name, const std::st
             pump(0.004);
         }
 
-        uint8_t *    back     = sh_host_get_state(h, &size);
-        bool         kept     = std::string((const char *)back, size).find(std::string((const char *)blob, len)) != std::string::npos;
-        bool         ok       = (test == 0) ? (heard > 0.001) : ((test == 1) ? ((heard == 0.0) && kept) : ((fabs(heard - 0.25) < 0.001) && kept));
+        uint8_t *          back     = sh_host_get_state(h, &size);
+
+        bool               kept     = std::string((const char *)back, size).find(std::string((const char *)blob, len)) != std::string::npos;
+        bool               ok       = (test == 0) ? (heard > 0.001) : ((test == 1) ? ((heard == 0.0) && kept) : ((fabs(heard - 0.25) < 0.001) && kept));
 
         printf("%s %s (%.3f)\n", ok ? "ok     " : "FAILED ", title[test], heard);
         failed += ok ? 0 : 1;
@@ -202,7 +328,12 @@ int main(int argc, char ** argv) {
     size_t     len      = 0;
 
     setvbuf(stdout, nullptr, _IONBF, 0);
+#if defined (__APPLE__)
     [NSApplication sharedApplication];
+#else
+    OleInitialize(nullptr);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#endif
 
     if (states < 1) {
         fprintf(stderr, "usage: shHostTest <SwapHost.vst3> <plug-in.vst3> <out folder> <component state>...\n");
@@ -247,6 +378,28 @@ int main(int argc, char ** argv) {
     pthread_create(&thread, nullptr, play, nullptr);
     pump(4.0);
 
+#if defined (_WIN32)
+    if (getenv("CLICKS") != nullptr) {
+        pthread_t hand;
+
+        sh_host_open_window(gOuter, "SwapHost test", [](void *) {
+        }, nullptr);
+        gPanel = (HWND)sh_window_parent(gOuter->frame.window);
+        pthread_create(&hand, nullptr, drive, nullptr);
+
+        while (!gStop) {
+            pump(0.05);
+        }
+        pthread_join(hand, nullptr);
+        pthread_join(thread, nullptr);
+        sh_host_destroy(gOuter);
+        pump(0.5);
+        printf("taken down with its windows\n");
+        fflush(stdout);
+        _exit(0);
+    }
+#endif
+
     if (getenv("SOAK") != nullptr) {    // programs changed at any moment, notes and the window with them; then the rate
         double   end   = seconds() + atof(getenv("SOAK"));
         int      made  = 0;
@@ -255,7 +408,9 @@ int main(int argc, char ** argv) {
 
         gWorst = 0.0;
 
-        while (seconds() < end) @autoreleasepool {
+        while (seconds() < end) {
+            Pool pool;
+
             dice     = dice * 1664525u + 1013904223u;
             gProgram = (int)((dice >> 8) % (uint32_t)states);
             gHold    = (dice >> 20) & 1u;

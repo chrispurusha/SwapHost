@@ -19,7 +19,7 @@
 
 // shSweep <plug-in.vst3> <folder of states, <class id>-0 and -1>: one line. Docs/code-notes/shHost.md §4
 
-#include "../src/shHost.mm"
+#include "../src/shHost.cpp"
 
 namespace Steinberg
 {

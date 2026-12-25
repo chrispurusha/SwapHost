@@ -18,13 +18,14 @@
  */
 // Notes: Docs/code-notes/shHost.md - "// notes §k" refers there.
 
-#import <Cocoa/Cocoa.h>
-#include <dlfcn.h>
-#include <os/lock.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include "pluginterfaces/base/ipluginbase.h"
 #include "pluginterfaces/gui/iplugview.h"
+#include "pluginterfaces/gui/iplugviewcontentscalesupport.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -33,8 +34,16 @@
 
 #include "shHost.h"
 #include "shHostParts.h"
+#include "shLock.h"
+#include "shPlatform.h"
 
-#define RING    (4096u)
+#define RING         (4096u)
+
+#if defined (_WIN32)
+#define VIEW_TYPE    kPlatformTypeHWND
+#else
+#define VIEW_TYPE    kPlatformTypeNSView
+#endif
 
 namespace
 {
@@ -47,8 +56,8 @@ class Ring
 public:
     void put(ParamID id, double value, bool wait) {
         if (wait) {
-            os_unfair_lock_lock(&lock);
-        } else if (!os_unfair_lock_trylock(&lock)) {
+            sh_lock(&lock);
+        } else if (!sh_try_lock(&lock)) {
             return;
         }
         uint32_t w = head.load();
@@ -58,7 +67,7 @@ public:
             values[w % RING] = value;
             head.store(w + 1u);
         }
-        os_unfair_lock_unlock(&lock);
+        sh_unlock(&lock);
     }
 
     bool take(ParamID * id, double * value) {
@@ -74,7 +83,7 @@ public:
     }
 
 private:
-    os_unfair_lock        lock = OS_UNFAIR_LOCK_INIT;
+    tShLock               lock = SH_LOCK_INIT;
     std::atomic<uint32_t> head{0}, tail{0};
     ParamID               ids[RING];
     double                values[RING];
@@ -112,8 +121,8 @@ public:
 class Frame : public IPlugFrame
 {
 public:
-    NSWindow *__weak window   = nil;
-    bool             resizing = false;
+    tShWindow * window   = nullptr;
+    bool        resizing = false;
 
     tresult PLUGIN_API queryInterface(const TUID iid, void ** o) override {
         QUERY_INTERFACE(iid, o, FUnknown::iid, IPlugFrame)
@@ -124,20 +133,12 @@ public:
     uint32 PLUGIN_API addRef(void) override {return 1;}
     uint32 PLUGIN_API release(void) override {return 1;}
 
-    void fit(int width, int height) {   // the top left corner stays
-        NSWindow * w = window;
-        NSRect     was = w.frame, now = [w frameRectForContentRect:NSMakeRect(0, 0, width, height)];
-
-        now.origin = NSMakePoint(NSMinX(was), NSMaxY(was) - now.size.height);
-        [w setFrame:now display:YES];
-    }
-
     tresult PLUGIN_API resizeView(IPlugView * view, ViewRect * to) override {
-        if ((view == nullptr) || (to == nullptr) || (window == nil) || resizing) {
+        if ((view == nullptr) || (to == nullptr) || (window == nullptr) || resizing) {
             return kInvalidArgument;
         }
         resizing = true;
-        fit(to->getWidth(), to->getHeight());
+        sh_window_fit(window, to->getWidth(), to->getHeight());
         view->onSize(to);
         resizing = false;
         return kResultTrue;
@@ -173,8 +174,8 @@ struct tShHost {
     std::atomic<bool>            watched{false};
     IPlugView *                  view       = nullptr;
     Frame                        frame;
-    NSPanel *                    panel      = nil;
-    id                           onSize = nil, onClose = nil;
+    void                         (*closed)(void * user) = nullptr;
+    void *                       user       = nullptr;
 };
 
 // ---- Bundles: told when their last plug-in has gone, their code kept (notes §5) ----------------------------------
@@ -188,29 +189,22 @@ typedef struct {
 static std::map<std::string, tBundle> gBundle;
 
 static IPluginFactory * take_bundle(const std::string &bundle) {
-    tBundle          &b   = gBundle[bundle];
+    tBundle          &b = gBundle[bundle];
 
     if (b.uses > 0) {
         b.uses++;
         return b.factory;
     }
-    NSString *       path = @(bundle.c_str());
 
     if (b.handle == nullptr) {
-        NSString * binary = [[NSBundle bundleWithPath:path] executablePath];
-
-        b.handle = (binary != nil) ? dlopen(binary.UTF8String, RTLD_NOW | RTLD_LOCAL) : nullptr;
+        b.handle = sh_image_load(bundle.c_str());
     }
 
-    if (b.handle == nullptr) {
+    if ((b.handle == nullptr) || !sh_image_enter(b.handle, bundle.c_str())) {
         return nullptr;
     }
-    bool             (*entry)(CFBundleRef) = (bool (*)(CFBundleRef))dlsym(b.handle, "bundleEntry");
-    IPluginFactory * (*get)(void) = (IPluginFactory * (*)(void))dlsym(b.handle, "GetPluginFactory");
+    IPluginFactory * (PLUGIN_API *get)(void) = (IPluginFactory * (PLUGIN_API *)(void))sh_image_symbol(b.handle, "GetPluginFactory");
 
-    if (entry != nullptr) {
-        entry(CFBundleCreate(nullptr, (__bridge CFURLRef)[NSURL fileURLWithPath:path isDirectory:YES]));
-    }
     b.factory = (get != nullptr) ? get() : nullptr;
     b.uses    = (b.factory != nullptr) ? 1 : 0;
     return b.factory;
@@ -224,11 +218,7 @@ static void let_go_of_bundle(const std::string &bundle) {
     }
     b.factory->release();
     b.factory = nullptr;
-    bool    (*leave)(void) = (bool (*)(void))dlsym(b.handle, "bundleExit");
-
-    if (leave != nullptr) {
-        leave();
-    }
+    sh_image_leave(b.handle);
 }
 
 // The first class of the kind wanted, or else the first there is
@@ -275,32 +265,10 @@ static bool choose_class(IPluginFactory * factory, bool effect, TUID cid, tShHos
 }
 
 bool sh_host_find(const char * bundle, char * out, size_t len) {
-    NSFileManager * files = [NSFileManager defaultManager];
-    NSString *      want  = @(bundle);
+    const char * name = strrchr(bundle, '/');
 
     snprintf(out, len, "%s", bundle);
-
-    if ([files fileExistsAtPath:want]) {
-        return true;
-    }
-
-    for (NSString * folder in @[[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Audio/Plug-Ins/VST3"], @"/Library/Audio/Plug-Ins/VST3"]) {
-        NSDirectoryEnumerator * all = [files enumeratorAtPath:folder];
-
-        for (NSString * at in all) {
-            if (![at.pathExtension.lowercaseString isEqualToString:@"vst3"]) {
-                continue;
-            }
-            [all skipDescendants];
-
-            if ([at.lastPathComponent isEqualToString:want.lastPathComponent]) {
-                snprintf(out, len, "%s", [folder stringByAppendingPathComponent:at].fileSystemRepresentation);
-                return true;
-            }
-        }
-    }
-
-    return false;
+    return sh_file_exists(bundle) || sh_find_plugin((name != nullptr) ? name + 1 : bundle, out, len);
 }
 
 // ---- Made and taken down ----------------------------------------------------------------------------------------
@@ -309,7 +277,7 @@ tShHost * sh_host_create(const char * bundle, bool effect, char * error, size_t 
     IPluginFactory * factory = take_bundle(bundle);
 
     if (factory == nullptr) {
-        snprintf(error, errorLen, "%s", [[NSFileManager defaultManager] fileExistsAtPath:@(bundle)] ? "It could not be loaded." : "It is not installed.");
+        snprintf(error, errorLen, "%s", sh_file_exists(bundle) ? "It could not be loaded." : "It is not installed.");
         return nullptr;
     }
     tShHost *        h       = new tShHost();
@@ -463,9 +431,9 @@ static void make_buses(tShHost * h, BusDirection dir, std::vector<Bus> &buses, s
 }
 
 bool sh_host_start(tShHost * h, double rate, uint32_t maxBlock, bool offline) {
-    IComponent * c = h->component;
+    IComponent *                    c = h->component;
 
-    std::vector<SpeakerArrangement> in ((size_t)c->getBusCount(kAudio, kInput)), out((size_t)c->getBusCount(kAudio, kOutput));
+    std::vector<SpeakerArrangement> in((size_t)c->getBusCount(kAudio, kInput)), out((size_t)c->getBusCount(kAudio, kOutput));
 
     sh_host_stop(h);
 
@@ -484,7 +452,7 @@ bool sh_host_start(tShHost * h, double rate, uint32_t maxBlock, bool offline) {
     if (!out.empty()) {
         out[0] = SpeakerArr::kStereo;
     }
-    h->processor->setBusArrangements(in.data(), (int32) in.size(), out.data(), (int32)out.size());
+    h->processor->setBusArrangements(in.data(), (int32)in.size(), out.data(), (int32)out.size());
     h->maxBlock                    = maxBlock;
     make_buses(h, kInput, h->ins, h->inBus);
     make_buses(h, kOutput, h->outs, h->outBus);
@@ -603,7 +571,7 @@ static void move(tShHost * h, ParamID id, int32 offset, double value) {
 static void give_event(tShHost * h, const tShEvent * in) {
     Event e = {};
 
-    e.sampleOffset = (int32) in->offset;
+    e.sampleOffset = (int32)in->offset;
     e.flags        = Event::kIsLive;
 
     switch (in->kind) {
@@ -740,93 +708,114 @@ void sh_host_close_window(tShHost * h) {
     if (h->view == nullptr) {
         return;
     }
-    [[NSNotificationCenter defaultCenter] removeObserver:h->onSize];
-    [[NSNotificationCenter defaultCenter] removeObserver:h->onClose];
-    h->onSize  = h->onClose = nil;
-    h->watched = false;
-    [h->panel orderOut:nil];
+    tShWindow * window = h->frame.window;
+
+    h->watched      = false;
+    sh_window_hide(window);
     h->view->setFrame(nullptr);
     h->view->removed();
     h->view->release();
-    h->view    = nullptr;
-    [h->panel close];
-    h->panel   = nil;
+    h->view         = nullptr;
+    h->frame.window = nullptr;
+    sh_window_destroy(window);
 }
 
 void sh_host_title(tShHost * h, const char * title) {
-    if (h->panel != nil) {
-        h->panel.title = @(title);
+    if (h->frame.window != nullptr) {
+        sh_window_title(h->frame.window, title);
+    }
+}
+
+static void window_resized(void * user, int width, int height) {
+    tShHost * h = (tShHost *)user;
+
+    if (h->frame.resizing || (h->view == nullptr)) {
+        return;
+    }
+    ViewRect  r(0, 0, width, height);
+
+    h->frame.resizing = true;
+
+    if ((h->view->checkSizeConstraint(&r) == kResultTrue) && ((r.getWidth() != width) || (r.getHeight() != height))) {
+        sh_window_fit(h->frame.window, r.getWidth(), r.getHeight());
+    }
+    h->view->onSize(&r);
+    h->frame.resizing = false;
+}
+
+static void window_closed(void * user) {
+    tShHost * h = (tShHost *)user;
+
+    if (h->view != nullptr) {
+        h->closed(h->user);
+    }
+}
+
+static void tell_scale(IPlugView * view, float scale) {
+    IPlugViewContentScaleSupport * support = nullptr;
+
+    if ((scale > 0.0f) && (view->queryInterface(IPlugViewContentScaleSupport::iid, (void **)&support) == kResultTrue) && (support != nullptr)) {
+        support->setContentScaleFactor(scale);
+        support->release();
+    }
+}
+
+static void window_scaled(void * user, float scale) {
+    tShHost * h = (tShHost *)user;
+
+    if (h->view != nullptr) {
+        tell_scale(h->view, scale);
     }
 }
 
 bool sh_host_open_window(tShHost * h, const char * title, void (*closed)(void * user), void * user) {
     if (h->view != nullptr) {
-        [h->panel makeKeyAndOrderFront:nil];
+        sh_window_show(h->frame.window, false);
         return true;
     }
-    IPlugView *       view  = (h->controller != nullptr) ? h->controller->createView(ViewType::kEditor) : nullptr;
+    IPlugView *   view   = (h->controller != nullptr) ? h->controller->createView(ViewType::kEditor) : nullptr;
 
     if (view == nullptr) {
         return false;
     }
 
-    if (view->isPlatformTypeSupported(kPlatformTypeNSView) != kResultTrue) {
+    if (view->isPlatformTypeSupported(VIEW_TYPE) != kResultTrue) {
         view->release();
         return false;
     }
-    ViewRect          size(0, 0, 0, 0);
+    tShWindowTell tell   = {window_resized, window_closed, window_scaled, h};
+    tShWindow *   window = sh_window_create(640, 400, view->canResize() == kResultTrue, title, &tell);
 
-    if ((view->getSize(&size) != kResultTrue) || (size.getWidth() <= 0) || (size.getHeight() <= 0)) {
-        size = ViewRect(0, 0, 640, 400);   // it says once it is attached
+    if (window == nullptr) {
+        view->release();
+        return false;
     }
-    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-                              | ((view->canResize() == kResultTrue) ? NSWindowStyleMaskResizable : 0);
-    NSPanel *         panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, size.getWidth(), size.getHeight()) styleMask:style
-                               backing:NSBackingStoreBuffered defer:NO];
+    tell_scale(view, sh_window_scale(window));    // before its size is asked
+    ViewRect      size(0, 0, 0, 0);
 
-    panel.releasedWhenClosed = NO;
-    panel.floatingPanel      = YES;
-    panel.hidesOnDeactivate  = YES;
-    panel.title              = @(title);
-    panel.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary;
-    h->frame.window          = panel;
+    if ((view->getSize(&size) == kResultTrue) && (size.getWidth() > 0) && (size.getHeight() > 0)) {   // or it says once it is attached
+        sh_window_fit(window, size.getWidth(), size.getHeight());
+    }
+    h->frame.window = window;
     view->setFrame(&h->frame);
 
-    if (view->attached((__bridge void *)panel.contentView, kPlatformTypeNSView) != kResultTrue) {
+    if (view->attached(sh_window_parent(window), VIEW_TYPE) != kResultTrue) {
         view->setFrame(nullptr);
         view->release();
-        [panel close];
+        h->frame.window = nullptr;
+        sh_window_destroy(window);
         return false;
     }
-    h->view                  = view;
-    h->panel                 = panel;
+    h->closed       = closed;
+    h->user         = user;
+    h->view         = view;
 
     if ((view->getSize(&size) == kResultTrue) && (size.getWidth() > 0) && (size.getHeight() > 0)) {
         h->frame.resizing = true;
-        h->frame.fit(size.getWidth(), size.getHeight());
+        sh_window_fit(window, size.getWidth(), size.getHeight());
         h->frame.resizing = false;
     }
-    h->onSize                = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidResizeNotification object:panel queue:nil
-                                usingBlock:^(NSNotification *) {
-                                    if (!h->frame.resizing && (h->view != nullptr)) {
-                                        NSSize now = h->panel.contentView.frame.size;
-                                        ViewRect r(0, 0, (int32)now.width, (int32)now.height);
-
-                                        h->frame.resizing = true;
-
-                                        if ((h->view->checkSizeConstraint(&r) == kResultTrue) && ((r.getWidth() != (int32)now.width) || (r.getHeight() != (int32)now.height))) {
-                                            h->frame.fit(r.getWidth(), r.getHeight());
-                                        }
-                                        h->view->onSize(&r);
-                                        h->frame.resizing = false;
-                                    }
-                                }];
-    h->onClose               = [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:panel queue:nil
-                                usingBlock:^(NSNotification *) {
-                                    closed(user);
-                                }];
-    h->watched               = true;
-    [panel center];
-    [panel makeKeyAndOrderFront:nil];
+    h->watched      = true;
+    sh_window_show(window, true);
     return true;
 }

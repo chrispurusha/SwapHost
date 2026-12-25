@@ -25,23 +25,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SH_CONTROLS      (130)     // 128 controllers, channel pressure, pitch bend
+#include "shEvent.h"
+
 #define SH_EVENTS_MAX    (4096)
-
-typedef enum {
-    eShNoteOff = 0,
-    eShNoteOn,
-    eShPressure,    // one key's
-    eShControl,     // key is the controller, 128 channel pressure, 129 bend; value 0 to 1
-} tShEventKind;
-
-typedef struct {
-    tShEventKind kind;
-    uint32_t     offset;
-    uint8_t      channel;
-    uint8_t      key;
-    float        value;
-} tShEvent;
 
 typedef enum {
     eShPlaying = 0,

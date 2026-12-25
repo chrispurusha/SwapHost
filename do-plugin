@@ -11,9 +11,10 @@ MORE_AUDIO_UNITS=("aumf|SwHe|Chris Purusha: SwapHost FX|SwapHost FX - one effect
 
 SOURCES=(
     "$HERE/plugin/shPlugin.c"
-    "$HERE/plugin/shPanel.m"
-    "$HERE/src/shEngine.m"
-    "$HERE/src/shHost.mm"
+    "$HERE/plugin/shPanel.c"
+    "$HERE/src/shEngine.c"
+    "$HERE/src/shHost.cpp"
+    "$HERE/src/shPlatformMac.m"
     "$HERE/src/shGrow.c"
     "$HERE/src/shKnown.c"
     "$HERE/src/shLog.c"
@@ -22,7 +23,7 @@ SOURCES=(
 )
 
 source_flags() {    # the host is C++ on the VST3 SDK's headers, whose own warnings are not this project's
-    [[ $1 == *.mm ]] && print -- -std=gnu++17 -fobjc-arc -isystem "${VST3_SDK:-$HOME/Documents/vst3sdk}"
+    [[ $1 == *.cpp ]] && print -- -std=gnu++17 -isystem "${VST3_SDK:-$HOME/Documents/vst3sdk}"
     return 0
 }
 

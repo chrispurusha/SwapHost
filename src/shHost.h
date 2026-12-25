@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "shSwitch.h"
+#include "shEvent.h"
 
 #ifdef __cplusplus
 extern "C" {

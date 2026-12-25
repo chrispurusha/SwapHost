@@ -36,3 +36,7 @@ is what the main thread has to do. Off line an instance waits for nobody, as no 
 ## 7. How long a change took
 `whole` is the last time each program took from being asked for to sounding again: its turn, the fade down, the state, and Settle. The window shows it beside the program, and
 for the current one also how long the state itself took. It is not saved with the project.
+
+## 8. Calls from inside a call
+A hosted plug-in may run the system's messages while it takes a state or opens its window; on Windows many do, and our tick is a message there. `gInside` counts the calls under way in
+any copy, and a tick that comes inside one does nothing: the next is 5 ms away.

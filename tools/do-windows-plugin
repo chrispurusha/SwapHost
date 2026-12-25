@@ -1,0 +1,96 @@
+#!/bin/zsh
+#
+# do-windows-plugin - cross-builds SwapHost.vst3 for Windows on this Mac, with llvm-mingw.
+#
+#   tools/do-windows-plugin [x64] [arm64]     both, without either
+#   tools/do-windows-plugin test [x64]        and shHostTest.exe beside it (tools/do-test)
+#
+# Result: build/windows-<arch>/SwapHost.vst3, one self-contained file: VST3's single-file form. The sources and the defines are
+# do-plugin's, with shPlatformWin.c for shPlatformMac.m; SynthLib is compiled from source (SynthLib/Docs/build.md).
+#
+# Environment: VST3_SDK, LLVM_MINGW, SYNTHLIB_DIR, G2ALIKE_DIR (for FreeType's toolchain file, its first time only), SH_WIN_VERSION.
+
+set -e
+setopt null_glob
+ROOT=${0:A:h:h}
+LLVM_MINGW=${LLVM_MINGW:-$HOME/Developer/llvm-mingw}
+SDK=${VST3_SDK:-$HOME/Documents/vst3sdk}
+SL=${SYNTHLIB_DIR:-$ROOT/../SynthLib}
+SL=${SL:A}
+G2=${G2ALIKE_DIR:-$ROOT/../G2Alike}
+G2=${G2:A}
+ARCHS=()
+TEST=0
+
+for arg in "$@"; do
+    case $arg in
+        arm64) ARCHS+=(aarch64) ;;
+        x64)   ARCHS+=(x86_64) ;;
+        test)  TEST=1 ;;
+        *) print -u2 "usage: tools/do-windows-plugin [test] [x64] [arm64]"; exit 2 ;;
+    esac
+done
+(( ${#ARCHS} )) || ARCHS=(x86_64 aarch64)
+[[ -x $LLVM_MINGW/bin/clang ]] || { print -u2 "error: no llvm-mingw at $LLVM_MINGW - see SynthLib/Docs/build.md"; exit 1; }
+[[ -d $SDK/pluginterfaces ]]   || { print -u2 "error: VST3 SDK not found at $SDK"; exit 1; }
+
+VERSION_STRING=$SH_WIN_VERSION
+DO_PLUGIN_READ=1
+source $ROOT/do-plugin
+SOURCES=(${SOURCES:#*/shPlatformMac.m} $ROOT/src/shPlatformWin.c)
+
+SL_SOURCES=($SL/src/*.c(N) $SL/audio/*.c $SL/plugin/*.c)
+SL_SOURCES=(${SL_SOURCES:#*/(synthlibPluginAu|device).c})
+SL_CXX=($SL/src/*.cpp $SL/plugin/synthlibPluginVst3{,ViewWin}.cpp)
+SDK_CXX=($SDK/pluginterfaces/base/{funknown,coreiids,ustring,conststringtable}.cpp $SDK/public.sdk/source/vst/vstinitiids.cpp
+         $SDK/public.sdk/source/common/commoniids.cpp)
+FLAGS=(-O2 -include $ROOT/tools/windows/shCompat.h -D_USE_MATH_DEFINES -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L -DSYNTHLIB_PLUGIN_BUILD=1
+       -DSYNTHLIB_NO_WINDOWS_MIDI=1)
+[[ -n $SYNTHLIB_RELEASE_BUILD ]] && FLAGS+=(-DSYNTHLIB_RELEASE_BUILD=1)
+
+freetype() {    # once, beside SynthLib's own third-party builds
+    [[ -f $DEPS/lib/libfreetype.a ]] && return 0
+    [[ -f $G2/cmake/toolchain-windows.cmake ]] || { print -u2 "error: FreeType for Windows needs a G2Alike checkout at $G2"; return 1; }
+    print "==> FreeType for $TRIPLE"
+    cmake -S $SL/ThirdParty/freetype -B $SL/build/windows-$ARCH/freetype -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_TOOLCHAIN_FILE=$G2/cmake/toolchain-windows.cmake -DG2_WIN_ARCH=$ARCH -DLLVM_MINGW=$LLVM_MINGW \
+          -DCMAKE_INSTALL_PREFIX=$DEPS -DBUILD_SHARED_LIBS=OFF -DFT_DISABLE_{ZLIB,BZIP2,PNG,HARFBUZZ,BROTLI}=ON >/dev/null
+    cmake --build $SL/build/windows-$ARCH/freetype --target install >/dev/null
+}
+
+for ARCH in $ARCHS; do
+    TRIPLE=$ARCH-w64-mingw32
+    CC=$LLVM_MINGW/bin/$TRIPLE-clang
+    DEPS=$SL/build/windows-$ARCH/deps
+    OUT=$ROOT/build/windows-${${ARCH/aarch64/arm64}/x86_64/x64}
+    OBJ=$OUT/obj
+    freetype
+    rm -rf $OBJ
+    mkdir -p $OBJ/{own,lib}
+    INCLUDES=(-I$ROOT/src -I$ROOT/plugin -I$SL/src -I$SL/audio -I$SL/plugin -I$SL/ThirdParty/glfw/include -I$DEPS/include/freetype2 -isystem $SDK)
+    print "==> $PLUGIN_NAME $VERSION_STRING for $TRIPLE"
+
+    export CC OBJ
+    {
+        for src in $SOURCES;    do print -r -- "own $src"; done
+        for src in $SL_SOURCES $SL_CXX $SDK_CXX; do print -r -- "lib $src"; done
+    } | xargs -P 6 -L 1 zsh -c '
+        kind=$argv[-2] src=$argv[-1]; flags=($argv[1,-3])
+        std=(-std=gnu17); cc=$CC
+        [[ $src == *.cpp ]] && { std=(-std=gnu++17 -Wno-pragma-pack); cc=$CC++; }
+        [[ $src == */vst3sdk/* || $src == */public.sdk/* || $src == */pluginterfaces/* ]] && std+=(-w)
+        exec $cc $std $flags -c $src -o $OBJ/$kind/${src:t}.o' build $FLAGS $DEFS $INCLUDES || { print -u2 "error: compile failed"; exit 1; }
+
+    rm -f $OBJ/libSynthLib.a $OUT/$PLUGIN_NAME.vst3
+    $LLVM_MINGW/bin/llvm-ar rcs $OBJ/libSynthLib.a $OBJ/lib/*.o
+    LIBS=($OBJ/libSynthLib.a $DEPS/lib/libfreetype.a -lopengl32 -lgdi32 -luser32 -lole32 -lshell32 -luuid -lcomdlg32 -lwinmm -lpthread)
+    $CC++ -shared -static -o $OUT/$PLUGIN_NAME.vst3 -Wl,-u,GetPluginFactory $OBJ/own/*.o $LIBS -Wl,--exclude-all-symbols
+    print "built: $OUT/$PLUGIN_NAME.vst3 ($(du -h $OUT/$PLUGIN_NAME.vst3 | cut -f1 | tr -d ' '))"
+    print "needs: $($LLVM_MINGW/bin/llvm-readobj --coff-imports $OUT/$PLUGIN_NAME.vst3 | sed -n 's/^  Name: //p' | sort -u | tr '\n' ' ')"
+
+    if (( TEST )); then
+        $CC++ -std=gnu++17 -Wno-pragma-pack $FLAGS $INCLUDES -D_WIN32_WINNT=0x0A00 -static -o $OUT/shHostTest.exe $ROOT/tools/shHostTest.cpp \
+            $OBJ/own/{shPlatformWin,shTable}.c.o $OBJ/lib/{vstinitiids,coreiids,commoniids,funknown}.cpp.o -lole32 -luser32 -lgdi32 -lshell32 -luuid -lwinmm -lpthread
+        print "built: $OUT/shHostTest.exe"
+    fi
+done

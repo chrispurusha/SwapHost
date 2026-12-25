@@ -1,0 +1,90 @@
+#!/bin/zsh
+#
+# do-release-windows - builds SwapHost.vst3 for a Windows release, on this Mac, into SwapHost-<version>-windows.zip: x64/ and arm64/.
+#
+#   ./do-release-windows beta|patch|minor|major|final   the next version, from the newest tag
+#   ./do-release-windows 0.9.0-rc1                      a version as given; none reuses the newest tag
+#   ./do-release-windows beta ~/tmp                     into a different directory (default: the Desktop)
+#
+# ./do-release runs this after the .dmg. Never creates or pushes the tag. Needs the VST3 SDK and llvm-mingw (tools/do-windows-plugin);
+# the version, the checks and the packing are ../SynthLib/tools/release.zsh.
+
+set -e
+cd ${0:a:h}
+source ../SynthLib/tools/release.zsh
+
+release_begin SwapHost "$@"
+print "==> SwapHost for Windows (x64 + arm64)"
+release_build env SH_WIN_VERSION="$VERSION_CLEAN" SYNTHLIB_RELEASE_BUILD=1 tools/do-windows-plugin x64 arm64
+
+for arch in x64 arm64; do
+    release_has_version build/windows-$arch/SwapHost.vst3
+    mkdir -p "$RELEASE_DIR/$arch"
+    cp build/windows-$arch/SwapHost.vst3 "$RELEASE_DIR/$arch/"
+done
+
+release_plugin_licences
+cp LICENSE "$RELEASE_DIR/LICENSE.txt"
+
+release_read_me <<EOF
+$PRODUCT $VERSION_CLEAN for Windows
+================================
+
+SwapHost holds one other plug-in and changes its whole sound with a MIDI program
+change, even if that plug-in does not support program changes itself. A set then
+needs one copy of a large instrument, not one for each sound. It is a VST3 for
+64-bit Windows 10 or later, and hosts VST3s only. It holds two plug-ins:
+SwapHost, for an instrument, and SwapHost FX, for an effect.
+
+The Windows version is new. It has been tried on Windows 11 with a test host, not
+yet in a DAW. Try it on a copy of a project first.
+
+WHICH FOLDER
+
+    x64      an ordinary PC (Intel or AMD), and an x64 DAW on Windows on ARM
+    arm64    a DAW that runs natively on Windows on ARM
+
+SwapHost, the DAW and the plug-ins you host must all be of the same kind.
+
+STEP 1 - INSTALL
+
+ChrisPurushaInstaller does this for you, and updates it later:
+https://github.com/chrispurusha/ChrisPurushaInstaller/releases
+
+By hand: right-click the .zip and choose Extract All, then copy SwapHost.vst3 from
+the right folder into
+
+    C:\\Program Files\\Common Files\\VST3
+
+STEP 2 - IF YOUR DAW DOES NOT LIST IT
+
+It is not signed, so Windows may block it. Before extracting, right-click the
+.zip, choose Properties, tick Unblock and press OK. Then extract and copy it again,
+and rescan plug-ins in your DAW, or restart it. It is by Chris Purusha.
+
+USING IT
+
+1. Put SwapHost on a MIDI track. Press Choose Plug-in, then Open Window.
+2. Set a sound in the plug-in and click an empty program to store it there. Do the
+   same for each sound.
+3. Send a program change with the number shown. In Ableton Live that is Pgm in a
+   clip's settings.
+
+One copy plays one sound at a time: sounds heard together need a copy each. If the
+first notes after a change sound thin, raise Settle.
+
+Try it on a copy of a project before you rely on it. Help, at the top of its
+window, says more.
+
+LICENCE
+
+SwapHost is free software under the GNU General Public License v3: LICENSE.txt.
+No other plug-in comes with it: what you host needs its own licence.
+Portions of this software are copyright (C) The FreeType Project
+(www.freetype.org). All rights reserved. See Licences.
+
+VST is a trademark of Steinberg Media Technologies GmbH. Other names are
+trademarks of their owners, who have nothing to do with this project.
+EOF
+release_pack "x64/ and arm64/, Read Me First.txt, LICENSE.txt, Licences/"
+release_tag_hint

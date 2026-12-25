@@ -11,6 +11,7 @@ fi
 shift
 SDK="${VST3_SDK:-$HOME/Documents/vst3sdk}"
 clang -std=gnu11 -O2 -Isrc -c src/shTable.c -o build/shTable.o
-clang++ -std=gnu++17 -fobjc-arc -O2 -g -Wall -Isrc -isystem "$SDK" tools/shHostTest.mm "$SDK/public.sdk/source/vst/vstinitiids.cpp" \
-    "$SDK/pluginterfaces/base/coreiids.cpp" build/shTable.o -framework Cocoa -o build/shHostTest
+clang -std=gnu11 -fobjc-arc -O2 -Isrc -c src/shPlatformMac.m -o build/shPlatformMac.o
+clang++ -std=gnu++17 -fobjc-arc -O2 -g -Wall -Isrc -isystem "$SDK" -x objective-c++ tools/shHostTest.cpp -x c++ "$SDK/public.sdk/source/vst/vstinitiids.cpp" \
+    "$SDK/pluginterfaces/base/coreiids.cpp" -x none build/shTable.o build/shPlatformMac.o -framework Cocoa -o build/shHostTest
 exec build/shHostTest build/SwapHost.vst3 "$@"

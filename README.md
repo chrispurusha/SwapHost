@@ -1,11 +1,11 @@
 # SwapHost
 
-One plug-in, a new sound with every MIDI program change, even if the plug-in doesn't support program changes itself. A VST3 and Audio Unit for macOS that hosts one other
-VST3 plug-in, so a set needs one copy of a large instrument instead of one for each sound.
+One plug-in, a new sound with every MIDI program change, even if the plug-in doesn't support program changes itself. A VST3 for macOS and Windows, and an Audio Unit
+for macOS, that hosts one other VST3 plug-in, so a set needs one copy of a large instrument instead of one for each sound.
 
 ![SwapHost with Sn2Alike inside: twelve programs, and the plug-in's own window behind](Docs/SwapHost-promo.png)
 
-**The easiest way to install it is with [ChrisPurushaInstaller](https://github.com/chrispurusha/ChrisPurushaInstaller)**, for macOS. That also keeps it up to date, and can remove it.
+**The easiest way to install it is with [ChrisPurushaInstaller](https://github.com/chrispurusha/ChrisPurushaInstaller)**, on macOS or Windows. That also keeps it up to date, and can remove it.
 The downloads are on the [releases page](https://github.com/chrispurusha/SwapHost/releases).
 
 With Kontakt 8 and Session Percussionist, 14 copies took about 12 GB; one copy switching between the same sounds takes under
@@ -14,8 +14,12 @@ With Kontakt 8 and Session Percussionist, 14 copies took about 12 GB; one copy s
 
 ## Install
 
-Download the `.dmg` from [Releases](https://github.com/chrispurusha/SwapHost/releases) and follow its "Read Me First.txt", or use the installer above. macOS 12 or later, Apple
-silicon or Intel. **SwapHost** is the instrument, **SwapHost FX** the effect; both come in the one plug-in file.
+Use the installer above, or download from [Releases](https://github.com/chrispurusha/SwapHost/releases) and follow the "Read Me First.txt" inside:
+
+- **macOS**: the `.dmg`. macOS 12 or later, Apple silicon or Intel.
+- **Windows**: the `-windows.zip`, with a folder for ordinary PCs (`x64`) and one for DAWs that run natively on Windows on ARM (`arm64`). 64-bit Windows 10 or later.
+
+**SwapHost** is the instrument, **SwapHost FX** the effect; both come in the one plug-in file.
 
 ## Use
 
@@ -35,13 +39,13 @@ silicon or Intel. **SwapHost** is the instrument, **SwapHost FX** the effect; bo
 One copy plays one sound at a time: sounds heard together need a copy each.
 
 **It is a beta**: see the release's known issues. It hosts VST3 plug-ins only, by their main stereo output, and a host cannot automate the hosted plug-in's own parameters. A
-change is a short gap, not seamless. Tried in Ableton Live 12.
+change is a short gap, not seamless. Tried in Ableton Live 12 on a Mac. The Windows version is new: tried on Windows 11 with a test host, not in a DAW yet.
 
 ## Converting a Live set
 
 New too, and tried on one large set only: listen to what it makes before you rely on it.
 
-It is a script in this repository, not in the `.dmg`: download or clone the whole of it.
+It is a script in this repository, not in the downloads, and for the Mac only: download or clone the whole of it.
 
 `tools/convertset.py <set.als>` writes a new set, never changing the one it reads, with many copies of an instrument made into a few SwapHosts: a program per
 track, program changes and differing levels, sends and effects in each clip, and a report of what was merged and what was left and why. `--list` shows it
@@ -55,7 +59,7 @@ their own tracks unless asked for (`--no-instant`), and `--instant WORD` keeps o
 `~/Documents/vst3sdk` or `$VST3_SDK`. The host needs the SDK's headers, so the Audio Unit does too. `tools/do-test` checks the
 switch and the table; `tools/do-test host <plug-in.vst3> <out folder> <states...>` runs the built VST3 with a plug-in inside.
 
-`./do-release beta` makes the `.dmg`.
+`tools/do-windows-plugin` builds the Windows VST3 on a Mac, with llvm-mingw. `./do-release beta` makes the `.dmg` and the Windows `.zip`.
 
 ## Licence
 

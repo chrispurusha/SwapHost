@@ -20,6 +20,7 @@
 // Notes: Docs/code-notes/shLog.md
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -129,6 +130,18 @@ void sh_log_text(const tShLogLine * line, char * out, size_t len) {
     snprintf(out, len, "%02d:%02d:%02d.%03d   %s", local.tm_hour, local.tm_min, local.tm_sec, (int)(fmod(line->at, 1.0) * 1000.0), what);
 }
 
+static bool file_wanted(void) {    // as synthlibLog.c looks
+#if defined (_WIN32)
+    const char * temp = getenv("TEMP");
+    char         path[512];
+
+    snprintf(path, sizeof(path), "%s/swaphost-log", (temp != NULL) ? temp : ".");
+    return access(path, F_OK) == 0;
+#else
+    return access("/tmp/swaphost-log", F_OK) == 0;
+#endif
+}
+
 void sh_log_to_file(tShLog * log) {
     uint64_t   count = atomic_load(&log->count);
     tShLogLine line;
@@ -137,7 +150,7 @@ void sh_log_to_file(tShLog * log) {
     if (!atomic_load(&log->filed)) {
         log->written = count;
     }
-    atomic_store(&log->filed, access("/tmp/swaphost-log", F_OK) == 0);
+    atomic_store(&log->filed, file_wanted());
 
     while (log->written < count) {
         log->written++;

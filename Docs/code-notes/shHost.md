@@ -9,7 +9,7 @@ The component's length in four bytes, the component's state, then the controller
 state on the controller first, or crash: their controllers have no parameters until then.
 
 ## 3. The window
-A plain floating `NSPanel` with notification observers, not a class of our own: Objective-C class names are global to the
+A plain floating `NSPanel` with notification observers (`shPlatformMac.m`), not a class of our own: Objective-C class names are global to the
 process, and the VST3 and the Audio Unit may both be loaded in one host. When it is shut by hand, `closed` is called from
 inside the closing, and the engine takes the view away on its next tick.
 

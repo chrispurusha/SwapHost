@@ -40,7 +40,7 @@ source $ROOT/do-plugin
 SOURCES=(${SOURCES:#*/shPlatformMac.m} $ROOT/src/shPlatformWin.c)
 
 SL_SOURCES=($SL/src/*.c(N) $SL/audio/*.c $SL/plugin/*.c)
-SL_SOURCES=(${SL_SOURCES:#*/(synthlibPluginAu|device).c})
+SL_SOURCES=(${SL_SOURCES:#*/(synthlibPluginAu|device|captureBridge).c})
 SL_CXX=($SL/src/*.cpp $SL/plugin/synthlibPluginVst3{,ViewWin}.cpp)
 SDK_CXX=($SDK/pluginterfaces/base/{funknown,coreiids,ustring,conststringtable}.cpp $SDK/public.sdk/source/vst/vstinitiids.cpp
          $SDK/public.sdk/source/common/commoniids.cpp)

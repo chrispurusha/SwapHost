@@ -64,6 +64,10 @@ switch and the table; `tools/do-test host <plug-in.vst3> <out folder> <states...
 `tools/do-windows-plugin` builds the Windows VST3 on a Mac, with llvm-mingw. `./do-release beta` makes the `.dmg`, the Windows `.zip` and
 the Linux `.tar.gz` (`SWAPHOST_RELEASE_SKIP_LINUX=1` leaves the last out; it is built with zig).
 
+## Support
+
+If this is useful to you, you can [buy me a coffee](https://www.buymeacoffee.com/chrispurusha).
+
 ## Licence
 
 GPL v3: [LICENSE](LICENSE), with what is linked in listed in [THIRD_PARTY.md](THIRD_PARTY.md). No other plug-in comes with it: what you host needs its own licence.

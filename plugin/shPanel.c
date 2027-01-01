@@ -33,6 +33,8 @@
 #include "buttonPress.h"
 #include "contextMenu.h"
 #include "alertDialog.h"
+#include "tooltip.h"
+#include "shHelp.h"
 #include "shPlugin.h"
 #include "shPlatform.h"
 
@@ -273,9 +275,15 @@ static void draw_strip(tShEngine * e, double settle) {
         snprintf(line, sizeof(line), "Program %d", sh_engine_current(e) + 1);
     }
     say(MARGIN + 10.0, STRIP_TOP + 27.0, 11.0, ((problem[0] != '\0') || ((care[0] != '\0') && !sh_engine_switching(e))) ? (tRgb)RGB_ORANGE_1 : (tRgb)RGB_GREY_7, line);
+    tooltip_at((tRectangle){{MARGIN, STRIP_TOP}, {CANVAS_W - (2.0 * MARGIN), STRIP_H}},
+               "The plug-in inside, and the last change\n\"In after\" is how long the new sound took to load; \"sounding again after\" adds the fade, the wait and Settle. "
+               "Orange is a warning: see Help, Times and Warnings.");
     button(strip_button(0), "Store", COLOUR_NOW, (tRgb)RGB_BLACK);
     button(strip_button(1), sh_engine_window_open(e) ? "Hide Plug-in" : "Show Plug-in", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
     button(strip_button(2), "Choose Plug-in", COLOUR_PLUGIN, (tRgb)RGB_BLACK);
+    tooltip_at(strip_button(0), "Store\nKeeps the plug-in's sound as it stands in the program you are on, over what was there.");
+    tooltip_at(strip_button(1), "The plug-in's window\nOpens or closes the hosted plug-in's own window, to set a sound in it.");
+    tooltip_at(strip_button(2), "Choose Plug-in\nPicks the VST3 to host. Each program is a sound of that one plug-in.");
 }
 
 static void draw_edit(tRectangle cell, bool open, tRgb colour) {    // a small window, filled while it is open
@@ -289,6 +297,26 @@ static void draw_edit(tRectangle cell, bool open, tRgb colour) {    // a small w
         render_rectangle(mainArea, (tRectangle){{x, y}, {1.0, h}});
         render_rectangle(mainArea, (tRectangle){{x + w - 1.0, y}, {1.0, h}});
         render_rectangle(mainArea, (tRectangle){{x, y + h - 1.0}, {w, 1.0}});
+    }
+}
+
+static void tip_program(tShEngine * e, int program, tRectangle cell, bool used) {
+    char text[320];
+
+    if (!tooltip_wanted(cell) || (program == gNaming)) {
+        return;
+    }
+
+    if (used) {
+        snprintf(text, sizeof(text), "%d %s\nA click puts this sound in, as a program change from the host does. The time is how long its last change took until it sounded again. "
+                 "Right-click to store over it, name it or clear it.", program + 1, sh_engine_name(e, program));
+    } else {
+        snprintf(text, sizeof(text), "%d, empty\nA click offers to store the plug-in's sound here. A host's program change to an empty program does nothing.", program + 1);
+    }
+    tooltip_at(cell, text);
+
+    if (used) {
+        tooltip_at(edit_rect(cell), "Edit\nGoes to this program and opens the plug-in's window on it. Another click closes the window.");
     }
 }
 
@@ -325,6 +353,7 @@ static void draw_programs(tShEngine * e) {
             say(r.coord.x + 34.0, r.coord.y + 4.0, 11.0, now ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE, sh_engine_name(e, program));
             render_clip_end();
         }
+        tip_program(e, program, r, used);
     }
 }
 
@@ -365,11 +394,34 @@ static void draw_log(tShEngine * e) {
 
 // ---- What it costs, and the host. shMonitor notes ---------------------------------------------------------------
 
+static const tSynthLibHelp kFacts[] = {   // what each figure of the monitor means
+    {NULL, "CPU",            "How much of each block's time this copy and its plug-in take, now and at most. Orange over 80%: near 100% the sound breaks up."                            },
+    {NULL, "Late blocks",    "Blocks that took longer to make than they last, each perhaps heard as a click. None is right; otherwise the last one and its program."                     },
+    {NULL, "Last change",    "How long the last change took: the new sound's loading, then everything up to its sounding again."                                                         },
+    {NULL, "Slowest",        "The program whose last change took longest. Its clip wants its program change the earliest."                                                               },
+    {NULL, "Kept waiting",   "How long a change stood in line before it began: for the host, or for other copies changing at once. Orange over 250 ms."                                  },
+    {NULL, "Latency",        "The delay the hosted plug-in asks for, passed on to the host, which makes up for it."                                                                      },
+    {NULL, "Host",           "The program this copy runs in."                                                                                                                            },
+    {NULL, "Audio",          "The sample rate, and how many samples the host asks for at a time. Small blocks leave less time for each."                                                 },
+    {NULL, "Now",            "What the host is doing, and its tempo, which fades set in note lengths follow."                                                                            },
+    {NULL, "Program change", "The last one the host sent, by MIDI or by Program Select. None while clips play means that the host is not passing them on. Orange: that program is empty."},
+    {NULL, "Host's memory",  "What the whole host uses, every plug-in in it. Growth with each change that never comes back is a leak somewhere."                                         },
+};
+
 static void fact(int column, int row, const char * what, tRgb colour, const char * text) {
-    double x = MARGIN + 10.0 + (column * ((CANVAS_W - (2.0 * MARGIN)) / 2.0)), y = GRID_TOP + 28.0 + (row * MONITOR_ROW_H);
+    double     x = MARGIN + 10.0 + (column * ((CANVAS_W - (2.0 * MARGIN)) / 2.0)), y = GRID_TOP + 28.0 + (row * MONITOR_ROW_H);
+    tRectangle area = {{x, y - 3.0}, {((CANVAS_W - (2.0 * MARGIN)) / 2.0) - 20.0, MONITOR_ROW_H}};
+    char       tip[320];
 
     say(x, y, 11.0, (tRgb)RGB_GREY_7, what);
     say(x + MONITOR_WORDS, y, 11.0, colour, text);
+
+    if (tooltip_wanted(area)) {
+        const char * help = synthlib_help_find(kFacts, sizeof(kFacts) / sizeof(kFacts[0]), NULL, NULL, what);
+
+        snprintf(tip, sizeof(tip), "%s\n%s", what, (help != NULL) ? help : "");
+        tooltip_at(area, tip);
+    }
 }
 
 static tRgb care_if(bool care) {
@@ -501,6 +553,9 @@ static void panel_top(void * user) {
         button(tab_rect(page), tab_name(page, text, sizeof(text)),
                (page == gPage) ? (tRgb)RGB_GREY_7 : (holds ? synthlib_button_off_colour(COLOUR_NOW) : (tRgb)RGB_GREY_3),
                (page == gPage) ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
+        tooltip_at(tab_rect(page), (page < PAGES) ? "Programs\nThe 128 programs, 32 to a page. The tab with the one now playing is tinted." :
+                   ((page == LOG_PAGE) ? "Log\nWhat this copy did and when: changes, how long each took, and late blocks." :
+                    "Monitor\nThe CPU it uses, late blocks, how long changes wait, and what the host is doing."));
     }
 
     if (gPage == LOG_PAGE) {
@@ -509,9 +564,12 @@ static void panel_top(void * user) {
         button(log_button(1), on ? "ON" : "OFF", on ? COLOUR_NOW : synthlib_button_off_colour(COLOUR_NOW), on ? (tRgb)RGB_BLACK : (tRgb)RGB_WHITE);
         button(log_button(0), "Clear", (tRgb)RGB_GREY_5, (tRgb)RGB_BLACK);
         draw_log(e);
+        tooltip_at(log_button(1), "Keep the log\nOn, this copy writes down what it does. Off, nothing new is added.");
+        tooltip_at(log_button(0), "Clear\nEmpties the log.");
     } else if (gPage == MONITOR_PAGE) {
         button(log_button(0), "Clear", (tRgb)RGB_GREY_5, (tRgb)RGB_BLACK);
         draw_monitor(e);
+        tooltip_at(log_button(0), "Clear\nSets the late blocks and the highest values back to nothing.");
     } else {
         draw_programs(e);
     }
@@ -791,6 +849,8 @@ static const tSynthLibPanelUi gPanelUi   = {
     .sectionCount = COUNT(kSections),
     .paramCount   = kPanelCount,
     .menuBar      = kMenuBar,
+    .help         = kShHelp,
+    .helpCount    = COUNT(kShHelp),
     .hooks        = {.drawBefore = panel_top, .press = panel_press, .key = panel_key, .units = panel_units, .lit = panel_lit},
 };
 
